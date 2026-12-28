@@ -133,6 +133,13 @@
   const marketPanel = document.getElementById("marketPanel");
   const marketRows = document.getElementById("marketRows");
   const closeMarketBtn = document.getElementById("closeMarketBtn");
+  const recruitPanel = document.getElementById("recruitPanel");
+  const toggleRecruitBtn = document.getElementById("toggleRecruitBtn");
+  const recruitQtyRow = document.getElementById("recruitQtyRow");
+  const recruitRows = document.getElementById("recruitRows");
+  const tacticalDial = document.getElementById("tacticalDial");
+  const dialCount = document.getElementById("dialCount");
+  const dialResetBtn = document.getElementById("dialResetBtn");
 
   const lobbyOverlay = document.getElementById("lobbyOverlay");
   const createRoomBtn = document.getElementById("createRoomBtn");
@@ -163,9 +170,25 @@
   let buildRadius = 6.2;
   let marketSpread = 0.18;
   let marketLot = 10;
-  let visionMeta = { castle: 8.5, tower: 8.0, building: 5.5, infantry: 6.2, archer: 7.0, catapult: 7.6 };
+  let visionMeta = { castle: 8.5, tower: 8.0, building: 5.5, infantry: 6.2, archer: 7.0, healer: 5.5, engineer: 5.8, catapult: 7.6 };
   let explored = null;
   let visibleNow = null;
+  let lastRecruitKey = "";
+  let lastClickInfo = { id: null, time: 0 };
+  let attackMoveArmed = false;
+  let hoveredGroupKey = null;
+
+  const GROUP_COLORS = {
+    "1": "#c96a4b",
+    "2": "#4e7a74",
+    "3": "#c9963b",
+    "4": "#6d7f91",
+    "5": "#8b6f8f",
+    "6": "#6b8e5e",
+    "7": "#b56a5c",
+    "8": "#558296",
+    "9": "#997b52",
+  };
 
   let gameState = null;
   let prevSquads = new Map();
@@ -273,6 +296,22 @@
       .filter(([, v]) => v > 0)
       .map(([k, v]) => `${v}${RES_LABELS[k]?.short || k}`)
       .join(" ");
+  }
+
+  function formatCostFull(cost) {
+    if (!cost) return "";
+    return Object.entries(cost)
+      .filter(([, v]) => v > 0)
+      .map(([k, v]) => `${RES_LABELS[k]?.name || k}: ${v}`)
+      .join(" · ");
+  }
+
+  function formatCostBadges(cost) {
+    if (!cost) return "";
+    return `<span class="cost-badges">` + Object.entries(cost)
+      .filter(([, v]) => v > 0)
+      .map(([k, v]) => `<span class="c-badge"><span class="c-dot ${RES_LABELS[k]?.cls || ""}"></span>${v}</span>`)
+      .join("") + `</span>`;
   }
 
   function canAffordCost(cost) {
@@ -417,6 +456,7 @@
       minimapWrap.classList.remove("hidden");
       controlsHint.classList.remove("hidden");
       groupsBar.classList.remove("hidden");
+      recruitPanel.classList.remove("hidden");
 
       playerSwatch.style.background = teamColors(playerId).main;
       roomBadge.textContent = vsBot ? "Бот" : roomCode;
@@ -486,7 +526,8 @@
       updateVision();
 
       for (const p of msg.proj || []) {
-        projectiles.push({ ...p, t: 0, dur: p.kind === "boulder" ? 0.52 : (p.kind === "bolt" ? 0.16 : 0.24) });
+        const dur = p.kind === "boulder" ? 0.52 : ((p.kind === "heal" || p.kind === "repair") ? 0.36 : (p.kind === "bolt" ? 0.16 : 0.24));
+        projectiles.push({ ...p, t: 0, dur });
       }
       for (const ev of msg.ev || []) {
         if (ev.t === "build" && ev.owner === playerId) sfx.build();
@@ -535,15 +576,25 @@
     let rate = spec.prod_rate[Math.max(0, Math.min(2, lv - 1))];
     const isFertile = spec.prod_res === "food" && tile === "fertile";
     if (isFertile) rate *= 1.5;
+    let yieldMult = 1.0;
+    if (bld && ["lumber", "quarry", "iron_mine"].includes(bld.t)) {
+      yieldMult = [1.0, 1.25, 1.60][Math.max(0, Math.min(2, lv - 1))];
+      rate *= yieldMult;
+    }
     let whBonus = 0;
     if (bld && ["farm", "lumber", "quarry", "iron_mine"].includes(bld.t)) {
       whBonus = getWarehouseBonusAt(bld.o, bld.tx, bld.ty);
       if (whBonus > 0) rate *= (1 + whBonus);
     }
+    const isDepleted = !!(bld && bld.dep);
+    if (isDepleted) rate *= 0.25;
     const names = { food: "еды/с", wood: "дерева/с", stone: "камня/с", iron: "железа/с", weapons: "оружия/с", armor: "брони/с" };
     let tags = [];
     if (isFertile) tags.push("+50% плод.");
+    if (yieldMult > 1.0) tags.push(`КПД ×${yieldMult.toFixed(2)}`);
     if (whBonus > 0) tags.push(`+${Math.round(whBonus * 100)}% склад`);
+    if (isDepleted) tags.push("истощено 25%");
+    else if (bld && typeof bld.dl === "number") tags.push(`запас ${bld.dl}`);
     let text = `+${rate.toFixed(1)} ${names[spec.prod_res] || "/с"}${tags.length ? ` (${tags.join(", ")})` : ""}`;
     if (spec.iron_per_unit) {
       const needIron = rate * spec.iron_per_unit;
@@ -582,7 +633,11 @@
     }
     for (const s of gameState.squads) {
       if (s.o !== playerId) continue;
-      const r = s.t === "catapult" ? (visionMeta.catapult || 7.6) : (s.t === "archer" ? visionMeta.archer : visionMeta.infantry);
+      const r = s.t === "catapult" ? (visionMeta.catapult || 7.6)
+        : s.t === "archer" ? visionMeta.archer
+        : s.t === "healer" ? (visionMeta.healer || 5.5)
+        : s.t === "engineer" ? (visionMeta.engineer || 5.8)
+        : visionMeta.infantry;
       mark(s.x, s.y, r);
     }
   }
@@ -715,26 +770,27 @@
             ? `${spec.prod_rate[0].toFixed(1)}–${(spec.prod_rate[0] * 1.5).toFixed(1)}/с`
             : `${spec.prod_rate[0].toFixed(1)}/с`)
           : "";
+        const costFull = formatCostFull(spec.cost);
         const tip = lockedTower
-          ? "Башня: сначала постройте Инженерный цех"
+          ? `Башня: сначала постройте Инженерный цех (${costFull})`
           : kind === "workshop"
-            ? "Инженерный цех: открывает Башни и сборку Катапульт (2 места в армии)"
+            ? `Инженерный цех: открывает Башни, Катапульты и Инженеров (${costFull})`
             : kind === "farm"
-              ? `Ферма: +${spec.prod_rate[0].toFixed(1)} еды/с (+${(spec.prod_rate[0] * 1.5).toFixed(1)} на плодородной земле)`
+              ? `Ферма: +${spec.prod_rate[0].toFixed(1)} еды/с (+${(spec.prod_rate[0] * 1.5).toFixed(1)} на плодородной земле) · ${costFull}`
               : kind === "warehouse"
-                ? `Склад: +${spec.storage[0]} к хранилищу и +${Math.round((spec.aura_bonus?.[0] || 0.15) * 100)}% к добыче рядом (${spec.aura_radius || 4} кл.)`
+                ? `Склад: +${spec.storage[0]} к хранилищу и +${Math.round((spec.aura_bonus?.[0] || 0.15) * 100)}% к добыче рядом (${spec.aura_radius || 4} кл.) · ${costFull}`
                 : kind === "market"
-                  ? `Рынок: торговля (спред 18% / 12% / 7%) и +0.5 / +1.0 / +1.8 золота/с`
+                  ? `Рынок: торговля (спред 18% / 12% / 7%) и +0.5 / +1.0 / +1.8 золота/с · ${costFull}`
                   : spec.iron_per_unit
-                  ? `${spec.name}: +${spec.prod_rate[0].toFixed(2)}/с (тратит ${(spec.prod_rate[0] * spec.iron_per_unit).toFixed(1)} железа/с)`
-                  : spec.prod_res
-                    ? `${spec.name}: +${spec.prod_rate[0].toFixed(1)}/с`
-                    : spec.name;
+                    ? `${spec.name}: +${spec.prod_rate[0].toFixed(2)}/с (тратит ${(spec.prod_rate[0] * spec.iron_per_unit).toFixed(1)} железа/с) · ${costFull}`
+                    : spec.prod_res
+                      ? `${spec.name}: +${spec.prod_rate[0].toFixed(1)}/с · ${costFull}`
+                      : `${spec.name} · ${costFull}`;
         return `
           <button class="cmd-btn ${buildMode === kind ? "active" : ""} ${afford ? "" : "cant-afford"}" data-build="${kind}" title="${tip}">
             ${buildingIconSvg(kind)}
             <span class="cmd-label">${label}</span>
-            <span class="cmd-cost">${lockedTower ? "нужен Цех" : `${formatCost(spec.cost)}${rateHint ? ` · ${rateHint}` : ""}`}</span>
+            <span class="cmd-cost">${lockedTower ? "нужен Цех" : `${formatCostBadges(spec.cost)}${rateHint ? ` <span style="opacity:.8">· ${rateHint}</span>` : ""}`}</span>
           </button>
         `;
       })
@@ -811,16 +867,78 @@
     clampCamera();
   }
 
+  function formatComp(list) {
+    const inf = list.filter((s) => s.t === "infantry").length;
+    const arc = list.filter((s) => s.t === "archer").length;
+    const hl = list.filter((s) => s.t === "healer").length;
+    const cat = list.filter((s) => s.t === "catapult").length;
+    const eng = list.filter((s) => s.t === "engineer").length;
+    return [inf ? `■${inf}` : "", arc ? `▲${arc}` : "", hl ? `+${hl}` : "", cat ? `◆${cat}` : "", eng ? `⚒${eng}` : ""].filter(Boolean).join(" ");
+  }
+
+  function renderRecruitPanel() {
+    if (!gameState || recruitPanel.classList.contains("hidden")) return;
+    const bks = gameState.buildings.filter((b) => b.o === playerId && b.ok && b.t === "barracks");
+    const wks = gameState.buildings.filter((b) => b.o === playerId && b.ok && b.t === "workshop");
+    const bkQ = bks.reduce((a, b) => a + (b.q?.length || 0), 0);
+    const wkQ = wks.reduce((a, b) => a + (b.q?.length || 0), 0);
+    const r = gameState.resources[String(playerId)] || {};
+    const key = `${recruitQty}:${bks.length}:${bkQ}:${wks.length}:${wkQ}:${r.wood},${r.stone},${r.iron},${r.gold}`;
+    if (key === lastRecruitKey) return;
+    lastRecruitKey = key;
+
+    recruitQtyRow.innerHTML = [1, 2, 3, 5, 10]
+      .map((q) => `<button class="r-qty-btn ${recruitQty === q ? "active" : ""}" data-rqty="${q}">${q}</button>`)
+      .join("");
+    recruitQtyRow.querySelectorAll("[data-rqty]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        recruitQty = Number(btn.getAttribute("data-rqty")) || 1;
+        lastRecruitKey = "";
+        sfx.click();
+        renderRecruitPanel();
+      });
+    });
+
+    const unitRow = (ut, label, enabled, hint) => {
+      const spec = unitsMeta[ut];
+      if (!spec) return "";
+      const totCost = {};
+      for (const [k, v] of Object.entries(spec.cost)) totCost[k] = v * recruitQty;
+      const ok = enabled && canAffordCost(totCost);
+      const pop = (spec.pop_cost || 1) * recruitQty;
+      return `
+        <button class="rec-btn ${ok ? "" : "cant-afford"}" data-rbatch="${ut}" ${enabled ? "" : "disabled"} title="${hint} · ${formatCostFull(totCost)} (${pop} мест)">
+          <span>${label} ×${recruitQty}</span>
+          <span class="rec-cost">${formatCostBadges(spec.cost)}</span>
+        </button>
+      `;
+    };
+
+    recruitRows.innerHTML = `
+      <div class="rec-group-lbl"><span>Казармы: ${bks.length}</span><span>очередь ${bkQ}</span></div>
+      ${unitRow("infantry", "■ Пехота", bks.length > 0, "Ближний бой")}
+      ${unitRow("archer", "▲ Лучник", bks.length > 0, "Дальний бой")}
+      ${unitRow("healer", "+ Лекарь", bks.length > 0, "Лечит пехоту и лучников (+3.5 HP/с)")}
+      <div class="rec-group-lbl"><span>Цехи: ${wks.length}</span><span>очередь ${wkQ}</span></div>
+      ${unitRow("catapult", "◆ Катапульта", wks.length > 0, "Осадная машина (2 места)")}
+      ${unitRow("engineer", "⚒ Инженер", wks.length > 0, "Чинит катапульты и здания")}
+    `;
+
+    recruitRows.querySelectorAll("[data-rbatch]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        sfx.click();
+        send({ type: "recruit_batch", unit_type: btn.getAttribute("data-rbatch"), count: recruitQty });
+      });
+    });
+  }
+
   function renderGroups() {
     if (!gameState) return;
     const keys = Object.keys(controlGroups).sort();
     const selSig = Array.from(selectedSquadIds).sort().join(",");
     const gkey = keys.map((k) => {
       const mem = gameState.squads.filter((s) => controlGroups[k].includes(s.id));
-      const inf = mem.filter((s) => s.t === "infantry").length;
-      const arc = mem.filter((s) => s.t === "archer").length;
-      const cat = mem.filter((s) => s.t === "catapult").length;
-      return `${k}:${inf}:${arc}:${cat}`;
+      return `${k}:${formatComp(mem)}`;
     }).join("|") + "::" + selSig;
     if (gkey === lastGroupsKey) return;
     lastGroupsKey = gkey;
@@ -829,15 +947,12 @@
       .map((k) => {
         const ids = controlGroups[k];
         const mem = gameState.squads.filter((s) => ids.includes(s.id));
-        const inf = mem.filter((s) => s.t === "infantry").length;
-        const arc = mem.filter((s) => s.t === "archer").length;
-        const cat = mem.filter((s) => s.t === "catapult").length;
-        const comp = [inf ? `■${inf}` : "", arc ? `▲${arc}` : "", cat ? `◆${cat}` : ""].filter(Boolean).join(" ");
+        const comp = formatComp(mem);
         const isActive = ids.length > 0 && selectedSquadIds.size > 0 && ids.every((id) => selectedSquadIds.has(id));
+        const gCol = GROUP_COLORS[k] || COLORS.p1.main;
         return `
-          <button class="grp-chip ${isActive ? "active" : ""}" data-grp="${k}" title="Клик — выбрать, двойной клик — камера к группе">
-            <span>#${k}</span>
-            <span class="grp-comp">${comp}</span>
+          <button class="grp-chip ${isActive ? "active" : ""}" data-grp="${k}" style="background:${gCol}" title="Группа #${k} (${comp}) · клик — выбрать, двойной клик — камера">
+            <span>${k}</span>
             <span class="grp-del" data-del-grp="${k}" title="Расформировать группу">×</span>
           </button>
         `;
@@ -857,8 +972,10 @@
     });
 
     groupsBar.querySelectorAll("[data-grp]").forEach((btn) => {
+      const k = btn.getAttribute("data-grp");
+      btn.addEventListener("mouseenter", () => { hoveredGroupKey = k; });
+      btn.addEventListener("mouseleave", () => { if (hoveredGroupKey === k) hoveredGroupKey = null; });
       btn.addEventListener("click", () => {
-        const k = btn.getAttribute("data-grp");
         selectedBuildingId = null;
         selectedSquadIds = new Set(controlGroups[k] || []);
         sfx.click();
@@ -866,7 +983,6 @@
         updateHud();
       });
       btn.addEventListener("dblclick", () => {
-        const k = btn.getAttribute("data-grp");
         selectedBuildingId = null;
         selectedSquadIds = new Set(controlGroups[k] || []);
         centerCameraOnGroup(k);
@@ -884,7 +1000,14 @@
     resIron.textContent = r.iron;
     resGold.textContent = r.gold;
     resFood.textContent = r.food;
-    resCap.textContent = gameState.storage[pid];
+    const storedTotal = gameState.storage[pid];
+    const storedUsed = (r.wood || 0) + (r.stone || 0) + (r.iron || 0) + (r.food || 0) + (r.weapons || 0) + (r.armor || 0);
+    resCap.textContent = `${storedUsed}/${storedTotal}`;
+    if (resCap.parentElement) {
+      const ratio = storedTotal > 0 ? storedUsed / storedTotal : 0;
+      resCap.parentElement.title = `Общий склад: ${storedUsed} из ${storedTotal} (дерево, камень, железо, еда, оружие, броня; золото без лимита)`;
+      resCap.style.color = storedUsed >= storedTotal - 0.5 ? "#b54534" : (ratio >= 0.85 ? "#c07d2b" : "");
+    }
     const bn = gameState.bonuses[pid];
     bonusAtk.textContent = `+${bn[0]}%`;
     bonusDef.textContent = `+${bn[1]}%`;
@@ -892,11 +1015,19 @@
     resPop.textContent = `${pop[0]}/${pop[1]}`;
     const arm = gameState.army[pid];
     resArmy.textContent = `${arm[0]}/${arm[1]}`;
+    const upk = gameState.upkeep?.[pid] || 0;
+    const lowGold = !!gameState.low_gold?.[pid];
+    if (resGold.parentElement) {
+      resGold.parentElement.title = `Золото · содержание армии: −${upk.toFixed(2)} з/с${lowGold ? " (не хватает золота — бонусы армии снижены вдвое!)" : ""}`;
+      resGold.style.color = lowGold ? "#b54534" : "";
+    }
     timerText.textContent = formatTime(gameState.elapsed);
 
     renderBuildButtons(false);
     renderMarket();
     renderGroups();
+    renderRecruitPanel();
+    updateTacticalDial();
 
     // Context bar
     const selB = selectedBuildingId
@@ -907,12 +1038,14 @@
       const spec = buildingsMeta[selB.t];
       const upCost = selB.ok && selB.lv < 3 ? spec.upgrade_cost[selB.lv - 1] : null;
       const rcKeys = Object.keys(selB.rc || {});
-      const key = `b:${selB.id}:${selB.lv}:${selB.ok}:${selB.hp}:${selB.q.length}:${recruitQty}:${r.wood},${r.stone},${r.iron},${r.gold}`;
+      const rcKey = rcKeys.length > 0 ? formatCost(selB.rc) : "";
+      const dlKey = selB.dep ? "dep" : (typeof selB.dl === "number" ? Math.floor(selB.dl / 10) : "");
+      const key = `b:${selB.id}:${selB.lv}:${selB.ok}:${rcKey}:${dlKey}:${selB.q.length}:${recruitQty}:${r.wood},${r.stone},${r.iron},${r.gold}`;
       if (key !== lastContextKey) {
         lastContextKey = key;
         let html = `<span class="ctx-title">${spec.name} · ур.${selB.lv}</span>`;
         if (!selB.ok) {
-          html += `<span class="ctx-sub">Строится ${Math.round(selB.bp * 100)}%</span>`;
+          html += `<span class="ctx-sub" id="buildProgTxt">Строится ${Math.round(selB.bp * 100)}%</span>`;
           if (selB.t !== "castle") {
             html += `<button class="ctx-btn ctx-btn-danger" id="demolishBtn">Отменить (80%)</button>`;
           }
@@ -929,20 +1062,23 @@
             html += `<button class="ctx-btn" id="openMarketBtn">Торговля</button>`;
           }
           if (selB.t === "barracks") {
-            html += `<div class="qty-picker">` + [1, 2, 3, 4, 5].map((q) =>
+            html += `<div class="qty-picker">` + [1, 2, 3, 5, 10].map((q) =>
               `<button class="qty-btn ${recruitQty === q ? "active" : ""}" data-qty="${q}">${q}</button>`
             ).join("") + `</div>`;
             html += `<button class="ctx-btn" data-rec="infantry">Пехота ×${recruitQty}</button>`;
             html += `<button class="ctx-btn" data-rec="archer">Лучник ×${recruitQty}</button>`;
+            html += `<button class="ctx-btn" data-rec="healer" title="Лечит пехоту и лучников">Лекарь ×${recruitQty}</button>`;
             if (selB.q.length > 0) {
               html += `<button class="ctx-btn" id="cancelQBtn" title="Отменить последнего">Очередь: ${selB.q.length} ✕</button>`;
             }
           }
           if (selB.t === "workshop") {
-            const catCost = unitsMeta.catapult ? formatCost(unitsMeta.catapult.cost) : "";
+            const catCost = unitsMeta.catapult ? formatCostFull(unitsMeta.catapult.cost) : "";
+            const engCost = unitsMeta.engineer ? formatCostFull(unitsMeta.engineer.cost) : "";
             html += `<button class="ctx-btn" data-rec="catapult" data-fixed-qty="1" title="2 места в армии · ${catCost}">Катапульта ×1</button>`;
+            html += `<button class="ctx-btn" data-rec="engineer" data-fixed-qty="1" title="Чинит катапульты и здания · ${engCost}">Инженер ×1</button>`;
             if (selB.q.length > 0) {
-              html += `<button class="ctx-btn" id="cancelQBtn" title="Отменить последнюю">Очередь: ${selB.q.length} ✕</button>`;
+              html += `<button class="ctx-btn" id="cancelQBtn" title="Отменить последнего">Очередь: ${selB.q.length} ✕</button>`;
             }
           }
           if (upCost) {
@@ -999,14 +1135,14 @@
           sfx.click();
           send({ type: "repair", building_id: selB.id });
         });
+      } else if (!selB.ok) {
+        const bpEl = document.getElementById("buildProgTxt");
+        if (bpEl) bpEl.textContent = `Строится ${Math.round(selB.bp * 100)}%`;
       }
     } else if (selectedSquadIds.size > 0) {
       const sel = gameState.squads.filter((s) => selectedSquadIds.has(s.id));
-      const inf = sel.filter((s) => s.t === "infantry").length;
-      const arc = sel.filter((s) => s.t === "archer").length;
-      const cat = sel.filter((s) => s.t === "catapult").length;
-      const comp = [inf ? `■${inf}` : "", arc ? `▲${arc}` : "", cat ? `◆${cat}` : ""].filter(Boolean).join(" ");
-      const key = `s:${sel.length}:${inf}:${arc}:${cat}`;
+      const comp = formatComp(sel);
+      const key = `s:${sel.length}:${comp}`;
       if (key !== lastContextKey) {
         lastContextKey = key;
         let html = `<span class="ctx-title">Выбрано: ${sel.length} ${comp ? `<span class="ctx-sub">(${comp})</span>` : ""}</span>`;
@@ -1048,7 +1184,57 @@
     });
   });
 
+  function updateTacticalDial() {
+    if (!tacticalDial) return;
+    if (!gameState || selectedSquadIds.size === 0) {
+      tacticalDial.classList.add("hidden");
+      attackMoveArmed = false;
+      return;
+    }
+    tacticalDial.classList.remove("hidden");
+    const sel = gameState.squads.filter((s) => selectedSquadIds.has(s.id));
+    if (dialCount) dialCount.textContent = String(sel.length);
+    const allTight = sel.length > 0 && sel.every((s) => s.fm === "tight");
+    const allLoose = sel.length > 0 && sel.every((s) => s.fm === "loose");
+    const allHold = sel.length > 0 && sel.every((s) => s.st === "hold");
+    const allAM = attackMoveArmed || (sel.length > 0 && sel.every((s) => s.st === "attack_move"));
+    tacticalDial.querySelector('[data-tactic="tight"]')?.classList.toggle("active", allTight);
+    tacticalDial.querySelector('[data-tactic="loose"]')?.classList.toggle("active", allLoose);
+    tacticalDial.querySelector('[data-tactic="hold"]')?.classList.toggle("active", allHold);
+    tacticalDial.querySelector('[data-tactic="attack_move"]')?.classList.toggle("active", allAM);
+  }
+
   closeMarketBtn.addEventListener("click", () => marketPanel.classList.add("hidden"));
+  tacticalDial?.querySelectorAll("[data-tactic]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (selectedSquadIds.size === 0) return;
+      const mode = btn.getAttribute("data-tactic");
+      sfx.click();
+      if (mode === "attack_move") {
+        attackMoveArmed = !attackMoveArmed;
+        send({ type: "tactic", squad_ids: Array.from(selectedSquadIds), mode: attackMoveArmed ? "attack_move" : "stance_normal" });
+        if (attackMoveArmed) showToast("Атака в движении: нажмите ПКМ по точке");
+      } else {
+        attackMoveArmed = false;
+        send({ type: "tactic", squad_ids: Array.from(selectedSquadIds), mode });
+      }
+      updateTacticalDial();
+    });
+  });
+  dialResetBtn?.addEventListener("click", () => {
+    if (selectedSquadIds.size === 0) return;
+    attackMoveArmed = false;
+    sfx.click();
+    send({ type: "tactic", squad_ids: Array.from(selectedSquadIds), mode: "normal" });
+    send({ type: "tactic", squad_ids: Array.from(selectedSquadIds), mode: "stance_normal" });
+    showToast("Режим сброшен на обычный");
+    updateTacticalDial();
+  });
+  toggleRecruitBtn.addEventListener("click", () => {
+    const collapsed = recruitPanel.classList.toggle("collapsed");
+    toggleRecruitBtn.textContent = collapsed ? "+" : "−";
+    sfx.click();
+  });
   marketPanel.querySelectorAll(".lot-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       marketLot = Number(btn.getAttribute("data-lot")) || 10;
@@ -1191,8 +1377,9 @@
         return;
       }
 
-      send({ type: "move", squad_ids: Array.from(selectedSquadIds), x: w.x, y: w.y });
-      ripples.push({ x: w.x, y: w.y, life: 0, maxLife: 0.45, color: teamColors(playerId).main });
+      send({ type: "move", squad_ids: Array.from(selectedSquadIds), x: w.x, y: w.y, attack_move: attackMoveArmed });
+      ripples.push({ x: w.x, y: w.y, life: 0, maxLife: 0.45, color: attackMoveArmed ? "#c96a2b" : teamColors(playerId).main });
+      attackMoveArmed = false;
       sfx.order();
       return;
     }
@@ -1251,9 +1438,25 @@
         if (d < bestD) { bestD = d; pickedS = s; }
       }
       if (pickedS) {
-        if (!e.shiftKey) selectedSquadIds.clear();
-        selectedSquadIds.add(pickedS.id);
+        const now = performance.now();
+        const isDouble = lastClickInfo.id === pickedS.id && (now - lastClickInfo.time) < 380;
+        lastClickInfo = { id: pickedS.id, time: now };
         selectedBuildingId = null;
+        if (isDouble) {
+          const gk = unitGroupNumber(pickedS.id);
+          if (gk && controlGroups[gk]) {
+            selectedSquadIds = new Set(controlGroups[gk]);
+          } else {
+            selectedSquadIds = new Set(
+              gameState.squads.filter((s) => s.o === playerId && s.t === pickedS.t).map((s) => s.id)
+            );
+          }
+          lastGroupsKey = "";
+          showToast(gk ? `Выбрана группа #${gk}` : `Выбраны все юниты этого типа`);
+        } else {
+          if (!e.shiftKey) selectedSquadIds.clear();
+          selectedSquadIds.add(pickedS.id);
+        }
         sfx.click();
       } else {
         const tx = Math.floor(w.x);
@@ -1550,6 +1753,7 @@
 
     ctx.save();
     if (!b.ok) ctx.globalAlpha = 0.48 + b.bp * 0.52;
+    else if (b.dep) ctx.globalAlpha = 0.78;
 
     // Soft cast ground shadow (to bottom-right)
     ctx.fillStyle = "rgba(58, 46, 32, 0.20)";
@@ -2153,6 +2357,43 @@
       ctx.fill();
       ctx.stroke();
       ctx.restore();
+    } else if (s.t === "healer") {
+      // Stylized healer: light cream cloak + green cross
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.fillStyle = s.f ? "#fff" : "#f7f3ea";
+      ctx.strokeStyle = "#4a6e3e";
+      ctx.lineWidth = Math.max(0.9, r * 0.18);
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.85, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#5c9448";
+      ctx.fillRect(-r * 0.45, -r * 0.16, r * 0.9, r * 0.32);
+      ctx.fillRect(-r * 0.16, -r * 0.45, r * 0.32, r * 0.9);
+      ctx.restore();
+    } else if (s.t === "engineer") {
+      // Stylized engineer: leather apron + amber wrench accent
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.fillStyle = s.f ? "#fff" : "#b88a56";
+      ctx.strokeStyle = "#4a3f33";
+      ctx.lineWidth = Math.max(0.9, r * 0.18);
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.85, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = "#f9e39e";
+      ctx.lineWidth = Math.max(1.1, r * 0.28);
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.38, r * 0.38);
+      ctx.lineTo(r * 0.38, -r * 0.38);
+      ctx.stroke();
+      ctx.fillStyle = "#4a3f33";
+      ctx.beginPath();
+      ctx.arc(r * 0.32, -r * 0.32, r * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
     } else {
       // Stylized miniature archer: hooded cloak + curved wooden bow
       ctx.save();
@@ -2184,17 +2425,7 @@
       ctx.restore();
     }
 
-    // Subtle group badge next to selected unit if assigned to a control group
-    if (sel && s.o === playerId) {
-      const gk = unitGroupNumber(s.id);
-      if (gk) {
-        ctx.fillStyle = "#2f2a24";
-        ctx.font = `700 ${Math.max(8, Math.round(tileSize * 0.19))}px Inter, Segoe UI, sans-serif`;
-        ctx.textAlign = "left";
-        ctx.textBaseline = "bottom";
-        ctx.fillText(gk, p.x + r + 3, p.y - r);
-      }
-    }
+    // Per-unit group digit removed in favor of a single clean group marker pin at centroid
 
     // Show count badge only if somehow > 1
     if (tileSize >= 28 && s.n > 1) {
@@ -2211,6 +2442,72 @@
       roundRect(ctx, p.x - bw / 2, p.y - r - 4.5, bw, 2.2, 1); ctx.fill();
       ctx.fillStyle = s.o === playerId ? "#5c8c50" : "#c85242";
       roundRect(ctx, p.x - bw / 2, p.y - r - 4.5, bw * Math.max(0, s.hp / s.mhp), 2.2, 1); ctx.fill();
+    }
+  }
+
+  function drawGroupMarkers() {
+    if (!gameState) return;
+    const keys = Object.keys(controlGroups).sort();
+    for (const k of keys) {
+      const ids = controlGroups[k];
+      if (!ids || !ids.length) continue;
+      const members = gameState.squads.filter((s) => ids.includes(s.id));
+      if (!members.length) continue;
+      let cx = 0;
+      let cy = 0;
+      for (const m of members) {
+        const d = dispSquads.get(m.id);
+        cx += d ? d.x : m.x;
+        cy += d ? d.y : m.y;
+      }
+      cx /= members.length;
+      cy /= members.length;
+      const col = GROUP_COLORS[k] || COLORS.p1.main;
+      const isHovered = hoveredGroupKey === k;
+      const isSelected = ids.every((id) => selectedSquadIds.has(id));
+      const pc = worldToScreen(cx, cy);
+
+      // Soft area outline only when hovered or selected
+      if (isHovered || isSelected) {
+        let maxR = 0.55;
+        for (const m of members) {
+          const d = dispSquads.get(m.id);
+          const mx = d ? d.x : m.x;
+          const my = d ? d.y : m.y;
+          maxR = Math.max(maxR, Math.hypot(mx - cx, my - cy) + 0.35);
+        }
+        ctx.save();
+        ctx.strokeStyle = col;
+        ctx.fillStyle = col;
+        ctx.globalAlpha = isHovered ? 0.12 : 0.06;
+        ctx.beginPath();
+        ctx.arc(pc.x, pc.y, maxR * tileSize, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = isHovered ? 0.72 : 0.45;
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Single compact pin badge above centroid (smaller)
+      const pinY = pc.y - Math.max(9, tileSize * 0.30);
+      const pinR = isHovered || isSelected ? 7.2 : 6;
+      ctx.save();
+      ctx.globalAlpha = isHovered || isSelected ? 0.96 : 0.82;
+      ctx.fillStyle = col;
+      ctx.strokeStyle = "#fdfaf5";
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(pc.x, pinY, pinR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#fffaf3";
+      ctx.font = `700 ${isHovered || isSelected ? 8 : 7}px Inter, Segoe UI, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(k, pc.x, pinY + 0.5);
+      ctx.restore();
     }
   }
 
@@ -2256,6 +2553,21 @@
       for (const s of gameState.squads) {
         miniCtx.fillStyle = s.o === playerId ? "#ffefe8" : "#d9f0ec";
         miniCtx.fillRect(s.x * tw - 1.5, s.y * th - 1.5, 3, 3);
+      }
+      // Crisp colored markers for player's control groups on minimap
+      for (const k of Object.keys(controlGroups)) {
+        const ids = controlGroups[k];
+        const members = gameState.squads.filter((s) => ids.includes(s.id));
+        if (!members.length) continue;
+        const cx = members.reduce((a, m) => a + m.x, 0) / members.length;
+        const cy = members.reduce((a, m) => a + m.y, 0) / members.length;
+        miniCtx.fillStyle = GROUP_COLORS[k] || COLORS.p1.main;
+        miniCtx.strokeStyle = "#fdfaf5";
+        miniCtx.lineWidth = 1;
+        miniCtx.beginPath();
+        miniCtx.arc(cx * tw, cy * th, hoveredGroupKey === k ? 4.2 : 3.2, 0, Math.PI * 2);
+        miniCtx.fill();
+        miniCtx.stroke();
       }
     }
 
@@ -2359,6 +2671,7 @@
         }
         const alpha = Math.min(1, (now - lastSnapshotTime) / 60);
         for (const s of gameState.squads) drawSquad(s, alpha);
+        drawGroupMarkers();
       }
 
       drawFogOfWar(sx, sy, ex, ey);
@@ -2368,6 +2681,19 @@
         const f = Math.min(1, pr.t / pr.dur);
         const p1 = worldToScreen(pr.x1, pr.y1);
         const p2 = worldToScreen(pr.x2, pr.y2);
+        if (pr.kind === "heal" || pr.kind === "repair") {
+          ctx.save();
+          ctx.strokeStyle = pr.kind === "heal" ? "#5c9e49" : "#d99b38";
+          ctx.globalAlpha = (1 - f) * 0.85;
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.stroke();
+          ctx.restore();
+          return pr.t < pr.dur;
+        }
         const x = p1.x + (p2.x - p1.x) * f;
         const arcH = pr.kind === "boulder" ? 30 : (pr.kind === "arrow" ? 12 : 6);
         const y = p1.y + (p2.y - p1.y) * f - Math.sin(f * Math.PI) * arcH;
@@ -2459,7 +2785,7 @@
         if (b.ok && spec.prod_res) {
           html += `<div class="tt-accent">${prodLabelFor(spec, b.lv, tile, b)}</div>`;
         } else if (b.ok && b.t === "warehouse") {
-          html += `<div class="tt-accent">+${spec.storage[b.lv - 1]} к складу · +${Math.round((spec.aura_bonus?.[b.lv - 1] || 0.15) * 100)}% добыче (${spec.aura_radius || 4} кл.)</div>`;
+          html += `<div class="tt-accent">+${spec.storage[b.lv - 1]} к складу · +${Math.round((spec.aura_bonus?.[b.lv - 1] || 0.15) * 100)}% без расхода жилы (${spec.aura_radius || 4} кл.)</div>`;
         } else if (b.ok && b.t === "workshop") {
           html += `<div class="tt-accent">Открывает Башни · сборка Катапульт (2 места)</div>`;
         } else if (b.ok && b.t === "market") {
