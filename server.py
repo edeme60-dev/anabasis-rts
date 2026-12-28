@@ -28,12 +28,13 @@ TICK_DT = 1.0 / TICK_RATE
 ECON_INTERVAL = 1.0
 
 BASE_STORAGE = 500
-TAX_PER_CITIZEN = 0.11  # gold/sec per citizen
+TAX_PER_CITIZEN = 0.065  # gold/sec per citizen
 FOOD_PER_CITIZEN = 0.09  # food/sec per citizen
 ARMY_POP_RATIO = 0.30
 BUILD_RADIUS = 6.2
 SQUAD_MAX = 1
 RECONNECT_GRACE = 30.0
+BROADCAST_INTERVAL = 0.095  # ~10.5 Hz (smooth with client interpolation, light on Render Free)
 
 # Deposit reserves per resource tile & depleted residual yield
 DEPOSIT_INITIAL = {
@@ -55,7 +56,7 @@ VISION_HEALER = 5.5
 VISION_ENGINEER = 5.8
 
 RESOURCE_KEYS = ("wood", "stone", "iron", "gold", "food", "weapons", "armor")
-STORABLE_KEYS = ("wood", "stone", "iron", "food", "weapons", "armor")
+STORABLE_KEYS = ("wood", "stone", "iron", "food")
 TRADABLE_KEYS = ("wood", "stone", "iron", "food")
 
 BASE_MARKET_PRICES = {
@@ -80,7 +81,7 @@ BUILDINGS = {
             {"wood": 200, "stone": 240, "iron": 90, "gold": 180},
         ],
         "pop": [20, 28, 36],
-        "tower_limit": [3, 4, 5],
+        "tower_limit": [1, 2, 3],
         "range": 4.2,
         "dps": [12, 16, 22],
     },
@@ -189,9 +190,8 @@ BUILDINGS = {
             {"wood": 65, "stone": 50, "iron": 20, "gold": 25},
             {"wood": 100, "stone": 85, "iron": 40, "gold": 55},
         ],
-        "prod_res": "weapons",
-        "prod_rate": [0.35, 0.60, 0.95],
-        "iron_per_unit": 1.5,
+        "atk_bonus": [0.10, 0.16, 0.22],
+        "iron_upkeep": [0.35, 0.55, 0.80],
     },
     "blacksmith": {
         "name": "Бронник",
@@ -203,9 +203,8 @@ BUILDINGS = {
             {"wood": 60, "stone": 55, "iron": 20, "gold": 25},
             {"wood": 95, "stone": 85, "iron": 40, "gold": 55},
         ],
-        "prod_res": "armor",
-        "prod_rate": [0.35, 0.60, 0.95],
-        "iron_per_unit": 1.5,
+        "def_bonus": [0.08, 0.13, 0.18],
+        "iron_upkeep": [0.35, 0.55, 0.80],
     },
     "barracks": {
         "name": "Казарма",
@@ -244,6 +243,24 @@ BUILDINGS = {
         "range": [5.0, 5.6, 6.2],
         "dps": [20, 30, 42],
     },
+    "wall": {
+        "name": "Стена",
+        "cat": "army",
+        "hp": [260],
+        "build_time": 3.5,
+        "cost": {"wood": 0, "stone": 10, "iron": 0, "gold": 0},
+        "upgrade_cost": [],
+        "allow_terrain": ["grass", "fertile", "forest", "stone", "iron"],
+    },
+    "gate": {
+        "name": "Ворота",
+        "cat": "army",
+        "hp": [200],
+        "build_time": 5.0,
+        "cost": {"wood": 30, "stone": 0, "iron": 0, "gold": 15},
+        "upgrade_cost": [],
+        "allow_terrain": ["grass", "fertile", "forest", "stone", "iron"],
+    },
 }
 
 UNIT_SPECS = {
@@ -256,7 +273,7 @@ UNIT_SPECS = {
         "speed": 1.75,
         "building_mult": 1.28,
         "pop_cost": 1,
-        "upkeep_gold": 0.06,
+        "upkeep_gold": 0.08,
         "cost": {"wood": 12, "stone": 0, "iron": 4, "gold": 10},
         "train_time": 3.2,
     },
@@ -269,7 +286,7 @@ UNIT_SPECS = {
         "speed": 1.60,
         "building_mult": 0.68,
         "pop_cost": 1,
-        "upkeep_gold": 0.06,
+        "upkeep_gold": 0.08,
         "cost": {"wood": 18, "stone": 0, "iron": 2, "gold": 12},
         "train_time": 3.6,
     },
@@ -283,7 +300,7 @@ UNIT_SPECS = {
         "speed": 1.65,
         "building_mult": 0.0,
         "pop_cost": 1,
-        "upkeep_gold": 0.08,
+        "upkeep_gold": 0.10,
         "cost": {"wood": 10, "stone": 0, "iron": 0, "gold": 16},
         "train_time": 4.0,
     },
@@ -296,7 +313,7 @@ UNIT_SPECS = {
         "speed": 0.85,
         "building_mult": 2.2,
         "pop_cost": 2,
-        "upkeep_gold": 0.22,
+        "upkeep_gold": 0.28,
         "upkeep_wood": 0.06,
         "cost": {"wood": 45, "stone": 20, "iron": 12, "gold": 30},
         "train_time": 8.0,
@@ -312,7 +329,7 @@ UNIT_SPECS = {
         "speed": 1.50,
         "building_mult": 0.0,
         "pop_cost": 1,
-        "upkeep_gold": 0.08,
+        "upkeep_gold": 0.10,
         "cost": {"wood": 14, "stone": 0, "iron": 4, "gold": 18},
         "train_time": 4.5,
     },
@@ -536,6 +553,7 @@ class GameRoom:
         self.grid: List[List[str]] = []
         self.deposits: Dict[Tuple[int, int], float] = {}
         self.low_gold: Dict[int, bool] = {1: False, 2: False}
+        self.low_iron: Dict[int, bool] = {1: False, 2: False}
         self.resources: Dict[int, Dict[str, float]] = {}
         self.population: Dict[int, float] = {}
         self.market_prices: Dict[str, float] = {}
@@ -555,6 +573,7 @@ class GameRoom:
                 if t in DEPOSIT_INITIAL:
                     self.deposits[(x, y)] = DEPOSIT_INITIAL[t]
         self.low_gold = {1: False, 2: False}
+        self.low_iron = {1: False, 2: False}
         self.buildings = []
         self.squads = []
         self.projectiles = []
@@ -607,6 +626,8 @@ class GameRoom:
             "train_prog": 0.0,
             "hit_flash": 0.0,
             "shot_cd": 0.0,
+            "open": False,  # used by gate (False = closed/blocked, True = open/passable)
+            "rot": 0,       # 0 = horizontal, 1 = vertical (for wall/gate)
             "total_cost": (
                 {"wood": 120, "stone": 120, "iron": 20, "gold": 0}
                 if kind == "castle"
@@ -708,14 +729,27 @@ class GameRoom:
         return (gold, wood)
 
     def get_army_bonuses(self, owner: int) -> Tuple[float, float]:
-        """Returns (atk_bonus_pct, def_bonus_pct) as floats 0.0..0.45 / 0.0..0.35."""
-        army_size = max(5, sum(self.get_squad_count(s) for s in self.squads if s["owner"] == owner))
-        r = self.resources[owner]
-        w_ratio = min(1.0, r["weapons"] / army_size)
-        a_ratio = min(1.0, r["armor"] / army_size)
-        # If unable to pay army upkeep, halve bonuses (no unit death spiral)
-        mult = 0.5 if self.low_gold.get(owner, False) else 1.0
-        return (w_ratio * 0.45 * mult, a_ratio * 0.35 * mult)
+        """Returns (atk_bonus_pct, def_bonus_pct) directly from built Armory / Blacksmith buildings."""
+        atk = 0.0
+        dfn = 0.0
+        for b in self.buildings:
+            if b["owner"] != owner or not b["built"]:
+                continue
+            lv = b["level"] - 1
+            if b["type"] == "armory":
+                atk += BUILDINGS["armory"]["atk_bonus"][lv]
+            elif b["type"] == "blacksmith":
+                dfn += BUILDINGS["blacksmith"]["def_bonus"][lv]
+        atk = min(0.45, atk)
+        dfn = min(0.35, dfn)
+        # Halve bonuses if unable to pay army gold upkeep OR armory/blacksmith iron upkeep
+        if self.low_gold.get(owner, False):
+            atk *= 0.5
+            dfn *= 0.5
+        elif self.low_iron.get(owner, False):
+            atk *= 0.5
+            dfn *= 0.5
+        return (atk, dfn)
 
     def get_castle_level(self, owner: int) -> int:
         c = next((b for b in self.buildings if b["owner"] == owner and b["type"] == "castle"), None)
@@ -768,7 +802,12 @@ class GameRoom:
     def _is_walk_blocked(self, tx: int, ty: int) -> bool:
         if tx < 0 or ty < 0 or tx >= MAP_W or ty >= MAP_H:
             return True
-        return any(b["tx"] == tx and b["ty"] == ty for b in self.buildings)
+        for b in self.buildings:
+            if b["tx"] == tx and b["ty"] == ty:
+                if b["type"] == "gate" and b.get("open", False):
+                    return False
+                return True
+        return False
 
     def can_build(self, owner: int, kind: str, tx: int, ty: int) -> Tuple[bool, str]:
         if kind not in BUILDINGS or kind == "castle":
@@ -806,12 +845,13 @@ class GameRoom:
             return False, "Не хватает ресурсов"
         return True, ""
 
-    def place_building(self, owner: int, kind: str, tx: int, ty: int) -> Tuple[bool, str]:
+    def place_building(self, owner: int, kind: str, tx: int, ty: int, rot: int = 0) -> Tuple[bool, str]:
         ok, err = self.can_build(owner, kind, tx, ty)
         if not ok:
             return False, err
         self._pay(owner, BUILDINGS[kind]["cost"])
         b = self._spawn_building(owner, kind, tx, ty, built=False)
+        b["rot"] = 1 if int(rot) % 2 == 1 else 0
         self.events.append({"t": "build", "x": b["x"], "y": b["y"], "owner": owner})
         return True, ""
 
@@ -821,7 +861,7 @@ class GameRoom:
             return False, "Здание не найдено"
         if not b["built"]:
             return False, "Дождитесь конца строительства"
-        if b["level"] >= 3:
+        if b["level"] >= len(BUILDINGS[b["type"]]["hp"]):
             return False, "Максимальный уровень"
         cost = BUILDINGS[b["type"]]["upgrade_cost"][b["level"] - 1]
         if not self._can_afford(owner, cost):
@@ -1182,7 +1222,7 @@ class GameRoom:
         err = ""
         ok = True
         if t == "build":
-            ok, err = self.place_building(owner, str(msg.get("kind", "")), _int(msg.get("tx")), _int(msg.get("ty")))
+            ok, err = self.place_building(owner, str(msg.get("kind", "")), _int(msg.get("tx")), _int(msg.get("ty")), _int(msg.get("rot", 0), 0))
         elif t == "upgrade":
             ok, err = self.upgrade_building(owner, _int(msg.get("building_id")))
         elif t == "repair":
@@ -1197,6 +1237,20 @@ class GameRoom:
             self.cancel_queue(owner, _int(msg.get("building_id")))
         elif t == "trade":
             ok, err = self.market_trade(owner, str(msg.get("action", "")), str(msg.get("res", "")), _int(msg.get("lot", MARKET_LOT), MARKET_LOT))
+        elif t == "set_rally":
+            bld = next((x for x in self.buildings if x["id"] == _int(msg.get("building_id")) and x["owner"] == owner and x["type"] in ("barracks", "workshop")), None)
+            if bld:
+                bld["rally"] = [clamp(_float(msg.get("x")), 0.5, MAP_W - 0.5), clamp(_float(msg.get("y")), 0.5, MAP_H - 0.5)]
+        elif t == "toggle_gate":
+            bld = next((x for x in self.buildings if x["id"] == _int(msg.get("building_id")) and x["owner"] == owner and x["type"] == "gate" and x["built"]), None)
+            if bld:
+                bld["open"] = not bld.get("open", False)
+            else:
+                ok, err = False, "Ворота ещё не готовы"
+        elif t == "rotate_bld":
+            bld = next((x for x in self.buildings if x["id"] == _int(msg.get("building_id")) and x["owner"] == owner and x["type"] in ("wall", "gate")), None)
+            if bld:
+                bld["rot"] = 0 if bld.get("rot", 0) else 1
         elif t == "move":
             self.order_move(owner, _ids(msg.get("squad_ids", [])), _float(msg.get("x")), _float(msg.get("y")), bool(msg.get("attack_move", False)))
         elif t == "tactic":
@@ -1519,6 +1573,9 @@ class GameRoom:
         sx, sy = self._find_spawn_spot(b)
         ns = self._spawn_squad(owner, utype, sx, sy, count=1)
         self.events.append({"t": "spawn", "x": ns["x"], "y": ns["y"], "owner": owner})
+        rally = b.get("rally")
+        if rally:
+            self.order_move(owner, [ns["id"]], rally[0], rally[1], attack_move=False)
 
     def _find_spawn_spot(self, b: dict) -> Tuple[float, float]:
         cx, cy = MAP_W / 2.0, MAP_H / 2.0
@@ -1589,6 +1646,22 @@ class GameRoom:
                     self._add_res(b["owner"], res, rate)
             else:
                 self._add_res(b["owner"], res, rate)
+
+        # Armory & Blacksmith iron upkeep (if iron hits 0, bonuses are halved)
+        for owner in (1, 2):
+            need_iron = 0.0
+            for b in self.buildings:
+                if b["owner"] == owner and b["built"] and b["type"] in ("armory", "blacksmith"):
+                    need_iron += BUILDINGS[b["type"]]["iron_upkeep"][b["level"] - 1]
+            if need_iron > 0:
+                if self.resources[owner]["iron"] >= need_iron:
+                    self.resources[owner]["iron"] -= need_iron
+                    self.low_iron[owner] = False
+                else:
+                    self.resources[owner]["iron"] = 0.0
+                    self.low_iron[owner] = True
+            else:
+                self.low_iron[owner] = False
 
         # Army upkeep (no unit death spiral — low gold halves combat bonuses)
         for owner in (1, 2):
@@ -1728,6 +1801,9 @@ class GameRoom:
                 "rc": self.repair_cost_for(b) if (viewer is None or b["owner"] == viewer) else {},
                 "dep": is_dep,
                 "dl": res_left,
+                "op": 1 if (b["type"] == "gate" and b.get("open", False)) else 0,
+                "rot": 1 if b.get("rot", 0) else 0,
+                "rp": [round(b["rally"][0], 2), round(b["rally"][1], 2)] if (b.get("rally") and (viewer is None or b["owner"] == viewer)) else None,
             })
 
         vis_squads = []
@@ -1792,6 +1868,9 @@ class GameRoom:
             },
             "low_gold": {
                 str(p): bool(self.low_gold.get(p, False)) for p in players
+            },
+            "low_iron": {
+                str(p): bool(self.low_iron.get(p, False)) for p in players
             },
             "market": {k: round(v, 2) for k, v in self.market_prices.items()},
             "buildings": vis_buildings,
@@ -1865,7 +1944,7 @@ async def game_loop():
                 continue
             if room.state == "playing" and not room.disconnected_at:
                 room.step(dt)
-            if now - room.last_broadcast >= 0.055:
+            if now - room.last_broadcast >= BROADCAST_INTERVAL:
                 room.last_broadcast = now
                 await broadcast(room)
         for code in empty:
