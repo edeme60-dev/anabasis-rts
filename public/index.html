@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ANABASIS — минималистичная онлайн RTS</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- Minimal top HUD -->
+    <header id="topHud" class="hud-top hidden">
+      <div class="pill resources-pill">
+        <div class="res-item" title="Дерево"><span class="dot dot-wood"></span><span class="res-name">Дерево</span><span id="resWood">0</span></div>
+        <div class="res-item" title="Камень"><span class="dot dot-stone"></span><span class="res-name">Камень</span><span id="resStone">0</span></div>
+        <div class="res-item" title="Железо"><span class="dot dot-iron"></span><span class="res-name">Железо</span><span id="resIron">0</span></div>
+        <div class="res-item" title="Золото"><span class="dot dot-gold"></span><span class="res-name">Золото</span><span id="resGold">0</span></div>
+        <div class="res-sep"></div>
+        <div class="res-item" title="Еда (влияет на рост населения)"><span class="dot dot-food"></span><span class="res-name">Еда</span><span id="resFood">0</span></div>
+        <div class="res-item muted-stat" title="Вместимость склада">
+          <span class="stat-tag">Склад</span><span id="resCap">240</span>
+        </div>
+        <div class="res-sep"></div>
+        <div class="res-item bonus-stat" title="Оружие (глобальный бонус к атаке армии)">
+          <span class="stat-tag">Атака</span><span id="bonusAtk">+0%</span>
+        </div>
+        <div class="res-item bonus-stat" title="Броня (глобальный бонус к защите армии)">
+          <span class="stat-tag">Защита</span><span id="bonusDef">+0%</span>
+        </div>
+        <div class="res-sep"></div>
+        <div class="res-item" title="Население / лимит домов"><span class="stat-tag">Нас.</span><span id="resPop">20/20</span></div>
+        <div class="res-item" title="Армия / лимит (30% от населения)"><span class="stat-tag">Армия</span><span id="resArmy">0/6</span></div>
+      </div>
+
+      <div class="pill status-pill">
+        <span id="playerSwatch" class="player-swatch"></span>
+        <span id="roomBadge">—</span>
+        <button id="copyRoomBtn" class="icon-btn" title="Скопировать ссылку">
+          <svg viewBox="0 0 16 16" class="mini-icon-stroke"><rect x="5.5" y="5.5" width="7" height="7" rx="1.5"/><path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></svg>
+        </button>
+        <div class="res-sep"></div>
+        <span id="timerText" class="timer-text">00:00</span>
+        <button id="muteBtn" class="icon-btn" title="Звук">
+          <svg viewBox="0 0 16 16" class="mini-icon-stroke"><path d="M3 6.5h2.5L9 3.5v9L5.5 9.5H3z"/><path d="M11.2 5.8a3.2 3.2 0 0 1 0 4.4"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Control groups strip -->
+    <div id="groupsBar" class="groups-bar hidden"></div>
+
+    <!-- Waiting for opponent banner -->
+    <div id="waitingBanner" class="pill waiting-banner hidden">
+      <span class="pulse-dot"></span>
+      <span>Ждём соперника · код <strong id="waitCode">----</strong></span>
+      <button id="waitCopyBtn" class="btn btn-soft btn-sm">Скопировать ссылку</button>
+    </div>
+
+    <!-- Floating Market panel -->
+    <div id="marketPanel" class="market-panel hidden">
+      <div class="panel-head">
+        <span>Рынок</span>
+        <div class="lot-picker">
+          <button class="lot-btn" data-lot="1">×1</button>
+          <button class="lot-btn active" data-lot="10">×10</button>
+          <button class="lot-btn" data-lot="25">×25</button>
+        </div>
+        <button id="closeMarketBtn" class="icon-btn" title="Закрыть">✕</button>
+      </div>
+      <div id="marketRows" class="market-rows"></div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toast" class="toast hidden"></div>
+
+    <!-- Hover tooltip for terrain resources and buildings -->
+    <div id="hoverTooltip" class="hover-tooltip hidden"></div>
+
+    <!-- Bottom HUD: categories + buildings + context -->
+    <footer id="bottomHud" class="hud-bottom hidden">
+      <div class="pill build-dock">
+        <div class="cat-tabs">
+          <button class="cat-tab active" data-cat="econ">Добыча</button>
+          <button class="cat-tab" data-cat="base">База</button>
+          <button class="cat-tab" data-cat="army">Армия</button>
+        </div>
+        <div class="res-sep"></div>
+        <div id="buildButtons" class="build-buttons"></div>
+      </div>
+
+      <div id="contextBar" class="pill context-bar hidden"></div>
+    </footer>
+
+    <!-- Minimap -->
+    <div id="minimapWrap" class="minimap-wrap hidden">
+      <canvas id="minimapCanvas" width="192" height="128"></canvas>
+    </div>
+
+    <div id="controlsHint" class="controls-hint hidden">
+      WASD / стрелки / СКМ / Shift+ПКМ — камера · колесо — зум · ЛКМ / рамка — выбрать · ПКМ — идти / атаковать · Ctrl+1..9 — группа · Esc — отмена
+    </div>
+
+    <!-- Lobby Overlay -->
+    <div id="lobbyOverlay" class="overlay">
+      <div class="lobby-card">
+        <div class="brand">
+          <div class="brand-mark">
+            <span class="bm-1"></span>
+            <span class="bm-2"></span>
+            <span class="bm-3"></span>
+          </div>
+          <div>
+            <h1>ANABASIS</h1>
+            <p class="subtitle">Стратегия 1×1 · цепочки, отряды и рельеф</p>
+          </div>
+        </div>
+
+        <div class="lobby-actions">
+          <button id="createRoomBtn" class="btn btn-primary btn-lg">
+            <span>Создать комнату 1×1</span>
+          </button>
+          <button id="playBotBtn" class="btn btn-secondary btn-lg">
+            <span>Тест против бота</span>
+          </button>
+        </div>
+
+        <div class="divider"><span>или войти по коду</span></div>
+
+        <div class="join-row">
+          <input id="roomCodeInput" type="text" maxlength="4" placeholder="A7K2" autocomplete="off" spellcheck="false" />
+          <button id="joinRoomBtn" class="btn btn-soft">Войти</button>
+        </div>
+
+        <p id="lobbyError" class="lobby-error hidden"></p>
+
+        <div class="lobby-legend">
+          <span><i class="dot dot-wood"></i> Дерево</span>
+          <span><i class="dot dot-stone"></i> Камень</span>
+          <span><i class="dot dot-iron"></i> Железо</span>
+          <span><i class="dot dot-food"></i> Еда</span>
+          <span><i class="dot dot-gold"></i> Золото</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Game Over Overlay -->
+    <div id="endOverlay" class="overlay hidden">
+      <div class="lobby-card end-card">
+        <div id="endBadge" class="end-badge">Победа</div>
+        <h2 id="endTitle">Матч завершён</h2>
+        <p id="endReason" class="subtitle">—</p>
+        <div class="lobby-actions">
+          <button id="rematchBtn" class="btn btn-primary btn-lg">Сыграть ещё</button>
+          <button id="backLobbyBtn" class="btn btn-secondary">В меню</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
