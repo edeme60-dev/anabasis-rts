@@ -1,0 +1,1 @@
+# ANABASIS uses only the Python 3.11 standard library (zero external dependencies)
