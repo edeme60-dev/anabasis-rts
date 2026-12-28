@@ -27,13 +27,22 @@ TICK_RATE = 20  # Hz
 TICK_DT = 1.0 / TICK_RATE
 ECON_INTERVAL = 1.0
 
-BASE_STORAGE = 240
+BASE_STORAGE = 500
 TAX_PER_CITIZEN = 0.11  # gold/sec per citizen
 FOOD_PER_CITIZEN = 0.09  # food/sec per citizen
 ARMY_POP_RATIO = 0.30
 BUILD_RADIUS = 6.2
 SQUAD_MAX = 1
 RECONNECT_GRACE = 30.0
+
+# Deposit reserves per resource tile & depleted residual yield
+DEPOSIT_INITIAL = {
+    "forest": 500.0,
+    "stone": 400.0,
+    "iron": 300.0,
+}
+DEPLETED_RATE_MULT = 0.25
+DEPOSIT_YIELD_MULT = (1.0, 1.25, 1.60)  # extraction efficiency per level (1/2/3)
 
 # Fog of war vision radii (in tiles)
 VISION_CASTLE = 8.5
@@ -42,6 +51,8 @@ VISION_BUILDING = 5.5
 VISION_INFANTRY = 6.2
 VISION_ARCHER = 7.0
 VISION_CATAPULT = 7.6
+VISION_HEALER = 5.5
+VISION_ENGINEER = 5.8
 
 RESOURCE_KEYS = ("wood", "stone", "iron", "gold", "food", "weapons", "armor")
 STORABLE_KEYS = ("wood", "stone", "iron", "food", "weapons", "armor")
@@ -95,7 +106,7 @@ BUILDINGS = {
             {"wood": 55, "stone": 40, "iron": 0, "gold": 0},
             {"wood": 85, "stone": 70, "iron": 25, "gold": 35},
         ],
-        "storage": [180, 320, 520],
+        "storage": [400, 700, 1100],
         "aura_radius": 4.0,
         "aura_bonus": [0.15, 0.25, 0.35],
     },
@@ -230,8 +241,8 @@ BUILDINGS = {
             {"wood": 75, "stone": 95, "iron": 30, "gold": 45},
             {"wood": 110, "stone": 140, "iron": 65, "gold": 85},
         ],
-        "range": [6.2, 6.9, 7.6],
-        "dps": [30, 44, 62],
+        "range": [5.0, 5.6, 6.2],
+        "dps": [20, 30, 42],
     },
 }
 
@@ -244,6 +255,8 @@ UNIT_SPECS = {
         "aggro_range": 3.4,
         "speed": 1.75,
         "building_mult": 1.28,
+        "pop_cost": 1,
+        "upkeep_gold": 0.06,
         "cost": {"wood": 12, "stone": 0, "iron": 4, "gold": 10},
         "train_time": 3.2,
     },
@@ -256,20 +269,52 @@ UNIT_SPECS = {
         "speed": 1.60,
         "building_mult": 0.68,
         "pop_cost": 1,
+        "upkeep_gold": 0.06,
         "cost": {"wood": 18, "stone": 0, "iron": 2, "gold": 12},
         "train_time": 3.6,
+    },
+    "healer": {
+        "name": "Лекарь",
+        "hp_per_unit": 26.0,
+        "dps_per_unit": 0.0,
+        "range": 2.4,
+        "aggro_range": 0.0,
+        "heal_rate": 3.5,
+        "speed": 1.65,
+        "building_mult": 0.0,
+        "pop_cost": 1,
+        "upkeep_gold": 0.08,
+        "cost": {"wood": 10, "stone": 0, "iron": 0, "gold": 16},
+        "train_time": 4.0,
     },
     "catapult": {
         "name": "Катапульта",
         "hp_per_unit": 85.0,
-        "dps_per_unit": 14.0,
-        "range": 6.6,
-        "aggro_range": 7.0,
+        "dps_per_unit": 10.0,
+        "range": 5.4,
+        "aggro_range": 5.8,
         "speed": 0.85,
-        "building_mult": 2.8,
+        "building_mult": 2.2,
         "pop_cost": 2,
+        "upkeep_gold": 0.22,
+        "upkeep_wood": 0.06,
         "cost": {"wood": 45, "stone": 20, "iron": 12, "gold": 30},
         "train_time": 8.0,
+    },
+    "engineer": {
+        "name": "Инженер",
+        "hp_per_unit": 30.0,
+        "dps_per_unit": 0.0,
+        "range": 2.4,
+        "aggro_range": 0.0,
+        "repair_unit_rate": 5.0,
+        "repair_bld_rate": 7.0,
+        "speed": 1.50,
+        "building_mult": 0.0,
+        "pop_cost": 1,
+        "upkeep_gold": 0.08,
+        "cost": {"wood": 14, "stone": 0, "iron": 4, "gold": 18},
+        "train_time": 4.5,
     },
 }
 
@@ -489,6 +534,8 @@ class GameRoom:
         self.last_broadcast: float = 0.0
         self.next_id: int = 1
         self.grid: List[List[str]] = []
+        self.deposits: Dict[Tuple[int, int], float] = {}
+        self.low_gold: Dict[int, bool] = {1: False, 2: False}
         self.resources: Dict[int, Dict[str, float]] = {}
         self.population: Dict[int, float] = {}
         self.market_prices: Dict[str, float] = {}
@@ -501,6 +548,13 @@ class GameRoom:
 
     def reset_world(self):
         self.grid = generate_map()
+        self.deposits = {}
+        for y in range(MAP_H):
+            for x in range(MAP_W):
+                t = self.grid[y][x]
+                if t in DEPOSIT_INITIAL:
+                    self.deposits[(x, y)] = DEPOSIT_INITIAL[t]
+        self.low_gold = {1: False, 2: False}
         self.buildings = []
         self.squads = []
         self.projectiles = []
@@ -581,6 +635,8 @@ class GameRoom:
             "hit_flash": 0.0,
             "shot_cd": 0.0,
             "facing": 0.0 if owner == 1 else math.pi,
+            "formation": "normal",  # "tight" | "normal" | "loose"
+            "stance": "normal",     # "normal" | "attack_move" | "hold"
         }
         self.squads.append(s)
         return s
@@ -595,6 +651,10 @@ class GameRoom:
             if b["owner"] == owner and b["built"] and b["type"] == "warehouse":
                 cap += BUILDINGS["warehouse"]["storage"][b["level"] - 1]
         return cap
+
+    def get_storage_used(self, owner: int) -> float:
+        r = self.resources[owner]
+        return sum(r.get(k, 0.0) for k in STORABLE_KEYS)
 
     def get_warehouse_bonus(self, owner: int, tx: int, ty: int) -> float:
         """Best aura bonus from nearby built Warehouses for resource buildings."""
@@ -636,13 +696,26 @@ class GameRoom:
     def has_workshop(self, owner: int) -> bool:
         return any(b["owner"] == owner and b["built"] and b["type"] == "workshop" for b in self.buildings)
 
+    def get_army_upkeep(self, owner: int) -> Tuple[float, float]:
+        """Returns (gold_per_sec, wood_per_sec) upkeep for alive army units."""
+        gold = 0.0
+        wood = 0.0
+        for s in self.squads:
+            if s["owner"] == owner:
+                sp = UNIT_SPECS[s["type"]]
+                gold += sp.get("upkeep_gold", 0.0)
+                wood += sp.get("upkeep_wood", 0.0)
+        return (gold, wood)
+
     def get_army_bonuses(self, owner: int) -> Tuple[float, float]:
         """Returns (atk_bonus_pct, def_bonus_pct) as floats 0.0..0.45 / 0.0..0.35."""
         army_size = max(5, sum(self.get_squad_count(s) for s in self.squads if s["owner"] == owner))
         r = self.resources[owner]
         w_ratio = min(1.0, r["weapons"] / army_size)
         a_ratio = min(1.0, r["armor"] / army_size)
-        return (w_ratio * 0.45, a_ratio * 0.35)
+        # If unable to pay army upkeep, halve bonuses (no unit death spiral)
+        mult = 0.5 if self.low_gold.get(owner, False) else 1.0
+        return (w_ratio * 0.45 * mult, a_ratio * 0.35 * mult)
 
     def get_castle_level(self, owner: int) -> int:
         c = next((b for b in self.buildings if b["owner"] == owner and b["type"] == "castle"), None)
@@ -684,15 +757,16 @@ class GameRoom:
             self.resources[owner]["gold"] += amt
         else:
             cap = self.get_storage_cap(owner)
-            self.resources[owner][key] = min(cap, self.resources[owner][key] + amt)
+            used = self.get_storage_used(owner)
+            space = max(0.0, cap - used)
+            if space > 0.0:
+                self.resources[owner][key] += min(amt, space)
 
     def _is_tile_occupied(self, tx: int, ty: int) -> bool:
         return any(b["tx"] == tx and b["ty"] == ty for b in self.buildings)
 
     def _is_walk_blocked(self, tx: int, ty: int) -> bool:
         if tx < 0 or ty < 0 or tx >= MAP_W or ty >= MAP_H:
-            return True
-        if self.grid[ty][tx] in ("forest", "stone", "iron"):
             return True
         return any(b["tx"] == tx and b["ty"] == ty for b in self.buildings)
 
@@ -813,11 +887,11 @@ class GameRoom:
             return False, "Здание не готово"
         if utype not in UNIT_SPECS:
             return False, "Неизвестный тип юнита"
-        if b["type"] == "barracks" and utype not in ("infantry", "archer"):
-            return False, "В казарме нанимаются пехота и лучники"
-        if b["type"] == "workshop" and utype != "catapult":
-            return False, "В цехе собираются только катапульты"
-        count = max(1, min(5, count))
+        if b["type"] == "barracks" and utype not in ("infantry", "archer", "healer"):
+            return False, "В казарме нанимаются пехота, лучники и лекари"
+        if b["type"] == "workshop" and utype not in ("catapult", "engineer"):
+            return False, "В цехе собираются катапульты и инженеры"
+        count = max(1, min(10, count))
         pop_cost = UNIT_SPECS[utype].get("pop_cost", 1)
         need_pop = pop_cost * count
         avail_pop = self.get_army_cap(owner) - self.get_army_used(owner)
@@ -829,11 +903,42 @@ class GameRoom:
         total_cost = {k: v * count for k, v in unit_cost.items()}
         if not self._can_afford(owner, total_cost):
             return False, "Не хватает ресурсов"
-        if len(b["queue"]) + count > 15:
+        if len(b["queue"]) + count > 20:
             return False, "Очередь переполнена"
         self._pay(owner, total_cost)
         for _ in range(count):
             b["queue"].append(utype)
+        return True, ""
+
+    def recruit_batch(self, owner: int, utype: str, count: int) -> Tuple[bool, str]:
+        """Distribute recruiting 1..10 units evenly across all built Barracks/Workshops."""
+        if utype not in UNIT_SPECS:
+            return False, "Неизвестный тип юнита"
+        src_type = "workshop" if utype in ("catapult", "engineer") else "barracks"
+        producers = [b for b in self.buildings if b["owner"] == owner and b["built"] and b["type"] == src_type]
+        if not producers:
+            return False, "Постройте Инженерный цех" if src_type == "workshop" else "Постройте Казарму"
+        count = max(1, min(10, count))
+        pop_cost = UNIT_SPECS[utype].get("pop_cost", 1)
+        need_pop = pop_cost * count
+        avail_pop = self.get_army_cap(owner) - self.get_army_used(owner)
+        if avail_pop < pop_cost:
+            return False, "Лимит армии достигнут — стройте Дома и Фермы"
+        if need_pop > avail_pop:
+            return False, f"Не хватает мест в армии (нужно {need_pop}, свободно {avail_pop})"
+        unit_cost = UNIT_SPECS[utype]["cost"]
+        total_cost = {k: v * count for k, v in unit_cost.items()}
+        if not self._can_afford(owner, total_cost):
+            return False, "Не хватает ресурсов"
+        # Ensure total queue capacity
+        open_slots = sum(max(0, 20 - len(b["queue"])) for b in producers)
+        if open_slots < count:
+            return False, "Очереди переполнены"
+        self._pay(owner, total_cost)
+        for _ in range(count):
+            # Pick producer with shortest queue
+            target = min((b for b in producers if len(b["queue"]) < 20), key=lambda b: len(b["queue"]))
+            target["queue"].append(utype)
         return True, ""
 
     def cancel_queue(self, owner: int, bld_id: int):
@@ -860,7 +965,7 @@ class GameRoom:
             if self.resources[owner]["gold"] < price:
                 return False, f"Нужно {price} золота"
             cap = self.get_storage_cap(owner)
-            if self.resources[owner][res] >= cap - 0.1:
+            if self.get_storage_used(owner) >= cap - 0.1:
                 return False, "Склад полон — постройте Склад"
             self.resources[owner]["gold"] -= price
             self._add_res(owner, res, lot)
@@ -948,31 +1053,90 @@ class GameRoom:
             path[-1] = (gx, gy)
         return path
 
-    def order_move(self, owner: int, squad_ids: List[int], x: float, y: float):
+    def set_tactic(self, owner: int, squad_ids: List[int], mode: str) -> Tuple[bool, str]:
+        sel = [s for s in self.squads if s["owner"] == owner and s["id"] in squad_ids]
+        if not sel:
+            return False, ""
+        if mode in ("tight", "normal", "loose"):
+            for s in sel:
+                s["formation"] = mode
+            # Immediately reform in place around the group's centroid (preserve current stance)
+            cx = sum(s["x"] for s in sel) / len(sel)
+            cy = sum(s["y"] for s in sel) / len(sel)
+            saved_stances = {s["id"]: s.get("stance", "normal") for s in sel}
+            self.order_move(owner, squad_ids, cx, cy, attack_move=False)
+            for s in sel:
+                s["stance"] = saved_stances[s["id"]]
+                s["retreating"] = saved_stances[s["id"]] != "attack_move"
+            return True, ""
+        if mode in ("attack_move", "hold", "stance_normal"):
+            st = "normal" if mode == "stance_normal" else mode
+            for s in sel:
+                s["stance"] = st
+                if st == "hold":
+                    s["path"] = []
+                    s["retreating"] = False
+            return True, ""
+        return False, "Неизвестный режим"
+
+    def order_move(self, owner: int, squad_ids: List[int], x: float, y: float, attack_move: bool = False):
         x = clamp(x, 0.5, MAP_W - 0.5)
         y = clamp(y, 0.5, MAP_H - 0.5)
         sel = [s for s in self.squads if s["owner"] == owner and s["id"] in squad_ids]
         n = len(sel)
         if not n:
             return
-        cols = max(1, math.ceil(math.sqrt(n)))
-        spacing = 1.05
-        for i, s in enumerate(sel):
-            row, col = divmod(i, cols)
-            ox = (col - (cols - 1) / 2.0) * spacing
-            oy = (row - (math.ceil(n / cols) - 1) / 2.0) * spacing
-            tx = clamp(x + ox, 0.5, MAP_W - 0.5)
-            ty = clamp(y + oy, 0.5, MAP_H - 0.5)
-            s["target_squad"] = None
-            s["target_building"] = None
-            s["retreating"] = True  # ignores enemies until arrival
-            s["path"] = self.find_path(s["x"], s["y"], tx, ty)
+        # Compute movement direction so combat units stand in front and healers/engineers/catapults stand behind
+        cx = sum(s["x"] for s in sel) / n
+        cy = sum(s["y"] for s in sel) / n
+        dx, dy = x - cx, y - cy
+        dlen = math.hypot(dx, dy)
+        if dlen < 0.05:
+            fx, fy = (1.0, 0.0) if owner == 1 else (-1.0, 0.0)
+        else:
+            fx, fy = dx / dlen, dy / dlen
+        # Right-hand perpendicular vector
+        rx, ry = -fy, fx
+
+        # Group into tactical rows: front (infantry) -> middle (archers) -> rear (healer/engineer/catapult)
+        row_front = [s for s in sel if s["type"] == "infantry"]
+        row_mid = [s for s in sel if s["type"] == "archer"]
+        row_rear = [s for s in sel if s["type"] in ("healer", "engineer", "catapult")]
+        rows = [r for r in (row_front, row_mid, row_rear) if r]
+
+        # Determine spacing from majority formation in selection
+        tight_cnt = sum(1 for s in sel if s.get("formation") == "tight")
+        loose_cnt = sum(1 for s in sel if s.get("formation") == "loose")
+        spacing = 0.26 if tight_cnt > len(sel) / 2 else (0.60 if loose_cnt > len(sel) / 2 else 0.36)
+        row_gap = max(0.55, spacing * 1.45)
+
+        total_rows = len(rows)
+        for ri, row in enumerate(rows):
+            # ri=0 is furthest forward (+fx), last row is furthest back (-fx)
+            depth = ((total_rows - 1) / 2.0 - ri) * row_gap
+            cols = max(1, math.ceil(math.sqrt(len(row) * 2.2)))
+            for i, s in enumerate(row):
+                sub_r, sub_c = divmod(i, cols)
+                sub_cols = min(cols, len(row) - sub_r * cols)
+                lat = (sub_c - (sub_cols - 1) / 2.0) * spacing
+                d_extra = -sub_r * spacing * 0.9
+                tx = clamp(x + fx * (depth + d_extra) + rx * lat, 0.5, MAP_W - 0.5)
+                ty = clamp(y + fy * (depth + d_extra) + ry * lat, 0.5, MAP_H - 0.5)
+                s["target_squad"] = None
+                s["target_building"] = None
+                use_am = attack_move or (s.get("stance") == "attack_move")
+                s["retreating"] = not use_am
+                if use_am and s.get("stance") != "hold":
+                    s["stance"] = "attack_move"
+                s["path"] = self.find_path(s["x"], s["y"], tx, ty)
 
     def order_attack(self, owner: int, squad_ids: List[int], target_id: int, target_kind: str):
         sel = [s for s in self.squads if s["owner"] == owner and s["id"] in squad_ids]
         if not sel:
             return
         for s in sel:
+            if s["type"] in ("healer", "engineer"):
+                continue
             s["retreating"] = False
             s["path"] = []
             if target_kind == "squad":
@@ -1027,12 +1191,16 @@ class GameRoom:
             ok, err = self.demolish_building(owner, _int(msg.get("building_id")))
         elif t == "recruit":
             ok, err = self.recruit_units(owner, _int(msg.get("building_id")), str(msg.get("unit_type", "infantry")), _int(msg.get("count", 1), 1))
+        elif t == "recruit_batch":
+            ok, err = self.recruit_batch(owner, str(msg.get("unit_type", "infantry")), _int(msg.get("count", 1), 1))
         elif t == "cancel_queue":
             self.cancel_queue(owner, _int(msg.get("building_id")))
         elif t == "trade":
             ok, err = self.market_trade(owner, str(msg.get("action", "")), str(msg.get("res", "")), _int(msg.get("lot", MARKET_LOT), MARKET_LOT))
         elif t == "move":
-            self.order_move(owner, _ids(msg.get("squad_ids", [])), _float(msg.get("x")), _float(msg.get("y")))
+            self.order_move(owner, _ids(msg.get("squad_ids", [])), _float(msg.get("x")), _float(msg.get("y")), bool(msg.get("attack_move", False)))
+        elif t == "tactic":
+            ok, err = self.set_tactic(owner, _ids(msg.get("squad_ids", [])), str(msg.get("mode", "")))
         elif t == "attack":
             self.order_attack(owner, _ids(msg.get("squad_ids", [])), _int(msg.get("target_id")), str(msg.get("target_kind", "squad")))
         if not ok and err:
@@ -1106,7 +1274,8 @@ class GameRoom:
                             nearest = s
                 if nearest:
                     _, def_b = bonuses[nearest["owner"]]
-                    dmg = dps * dt * (1.0 - def_b)
+                    fm_def = 0.15 if nearest.get("formation") == "tight" else 0.0
+                    dmg = dps * dt * max(0.25, 1.0 - def_b - fm_def)
                     nearest["hp"] -= dmg
                     nearest["hit_flash"] = 0.14
                     if b["shot_cd"] <= 0:
@@ -1141,9 +1310,75 @@ class GameRoom:
                 s["target_building"] = None
                 tgt_b = None
 
-            # Auto-acquire nearest enemy when NOT retreating and idle
-            if not s["retreating"] and not tgt_s and not tgt_b and not s["path"]:
-                best_d = spec["aggro_range"]
+            # Support units: Healer & Engineer
+            if s["type"] == "healer":
+                if s["shot_cd"] <= 0:
+                    best_ally = None
+                    best_d = spec["range"]
+                    for a in self.squads:
+                        if a["owner"] == s["owner"] and a["type"] in ("infantry", "archer") and 0 < a["hp"] < a["max_hp"] - 0.1:
+                            d = dist(s["x"], s["y"], a["x"], a["y"])
+                            if d <= best_d:
+                                best_d = d
+                                best_ally = a
+                    if best_ally:
+                        best_ally["hp"] = min(best_ally["max_hp"], best_ally["hp"] + spec["heal_rate"] * 0.5)
+                        s["shot_cd"] = 0.5
+                        s["facing"] = math.atan2(best_ally["y"] - s["y"], best_ally["x"] - s["x"])
+                        self.projectiles.append({
+                            "x1": s["x"], "y1": s["y"], "x2": best_ally["x"], "y2": best_ally["y"],
+                            "owner": s["owner"], "kind": "heal",
+                        })
+            elif s["type"] == "engineer":
+                if s["shot_cd"] <= 0:
+                    best_cat = None
+                    best_cd = spec["range"]
+                    for a in self.squads:
+                        if a["owner"] == s["owner"] and a["type"] == "catapult" and 0 < a["hp"] < a["max_hp"] - 0.1:
+                            d = dist(s["x"], s["y"], a["x"], a["y"])
+                            if d <= best_cd:
+                                best_cd = d
+                                best_cat = a
+                    if best_cat:
+                        best_cat["hp"] = min(best_cat["max_hp"], best_cat["hp"] + spec["repair_unit_rate"] * 0.5)
+                        s["shot_cd"] = 0.5
+                        s["facing"] = math.atan2(best_cat["y"] - s["y"], best_cat["x"] - s["x"])
+                        self.projectiles.append({
+                            "x1": s["x"], "y1": s["y"], "x2": best_cat["x"], "y2": best_cat["y"],
+                            "owner": s["owner"], "kind": "repair",
+                        })
+                    else:
+                        best_bld = None
+                        best_bd = spec["range"] + 0.4
+                        for ob in self.buildings:
+                            if ob["owner"] == s["owner"] and ob["built"] and 0 < ob["hp"] < ob["max_hp"] - 0.5:
+                                d = dist(s["x"], s["y"], ob["x"], ob["y"])
+                                if d <= best_bd:
+                                    best_bd = d
+                                    best_bld = ob
+                        if best_bld:
+                            best_bld["hp"] = min(best_bld["max_hp"], best_bld["hp"] + spec["repair_bld_rate"] * 0.5)
+                            s["shot_cd"] = 0.5
+                            s["facing"] = math.atan2(best_bld["y"] - s["y"], best_bld["x"] - s["x"])
+                            self.projectiles.append({
+                                "x1": s["x"], "y1": s["y"], "x2": best_bld["x"], "y2": best_bld["y"],
+                                "owner": s["owner"], "kind": "repair",
+                            })
+
+            # Auto-acquire nearest enemy:
+            # - hold stance: only within own attack range (never chase!)
+            # - attack_move stance: acquire even while marching along path
+            # - normal stance: acquire when idle and not retreating
+            is_hold = s.get("stance") == "hold"
+            is_am = s.get("stance") == "attack_move"
+            can_scan = (
+                s["type"] not in ("healer", "engineer")
+                and not tgt_s
+                and not tgt_b
+                and (is_am or (not s["retreating"] and not s["path"]))
+            )
+            if can_scan:
+                best_d = spec["range"] if is_hold else spec["aggro_range"]
                 for o in self.squads:
                     if o["owner"] != s["owner"] and o["hp"] > 0:
                         d = dist(s["x"], s["y"], o["x"], o["y"])
@@ -1151,7 +1386,7 @@ class GameRoom:
                             best_d = d
                             tgt_s = o
                 if not tgt_s:
-                    best_bd = spec["aggro_range"]
+                    best_bd = (spec["range"] + 0.55) if is_hold else spec["aggro_range"]
                     for ob in self.buildings:
                         if ob["owner"] != s["owner"] and ob["hp"] > 0:
                             d = dist(s["x"], s["y"], ob["x"], ob["y"])
@@ -1167,7 +1402,8 @@ class GameRoom:
                 s["facing"] = math.atan2(tgt_s["y"] - s["y"], tgt_s["x"] - s["x"])
                 if d <= spec["range"]:
                     _, def_b = bonuses[tgt_s["owner"]]
-                    tgt_s["hp"] -= my_dps * dt * (1.0 - def_b)
+                    fm_def = 0.15 if tgt_s.get("formation") == "tight" else 0.0
+                    tgt_s["hp"] -= my_dps * dt * max(0.25, 1.0 - def_b - fm_def)
                     tgt_s["hit_flash"] = 0.12
                     if s["shot_cd"] <= 0:
                         s["shot_cd"] = 1.6 if s["type"] == "catapult" else (0.55 if s["type"] == "archer" else 0.7)
@@ -1183,7 +1419,7 @@ class GameRoom:
                             })
                         else:
                             self.events.append({"t": "hit", "x": tgt_s["x"], "y": tgt_s["y"]})
-                else:
+                elif not is_hold:
                     move_x, move_y = tgt_s["x"], tgt_s["y"]
             elif tgt_b:
                 d = dist(s["x"], s["y"], tgt_b["x"], tgt_b["y"])
@@ -1205,7 +1441,7 @@ class GameRoom:
                             })
                         else:
                             self.events.append({"t": "hit", "x": tgt_b["x"], "y": tgt_b["y"]})
-                else:
+                elif not is_hold:
                     move_x, move_y = tgt_b["x"], tgt_b["y"]
             elif s["path"]:
                 wx, wy = s["path"][0]
@@ -1223,20 +1459,21 @@ class GameRoom:
                 dx, dy = move_x - s["x"], move_y - s["y"]
                 d = math.hypot(dx, dy)
                 if d > 0.05:
-                    vx = (dx / d) * spec["speed"]
-                    vy = (dy / d) * spec["speed"]
+                    fm_spd = 0.85 if s.get("formation") == "tight" else (1.05 if s.get("formation") == "loose" else 1.0)
+                    vx = (dx / d) * spec["speed"] * fm_spd
+                    vy = (dy / d) * spec["speed"] * fm_spd
                     s["facing"] = math.atan2(dy, dx)
 
-            # Soft separation
+            # Soft separation (tighter formation)
             sx = sy = 0.0
             for other in self.squads:
                 if other is s or other["hp"] <= 0:
                     continue
                 odx, ody = s["x"] - other["x"], s["y"] - other["y"]
                 od = math.hypot(odx, ody)
-                min_d = 0.72
+                min_d = 0.24
                 if 0.001 < od < min_d:
-                    push = (min_d - od) / min_d * 2.0
+                    push = (min_d - od) / min_d * 1.6
                     sx += (odx / od) * push
                     sy += (ody / od) * push
 
@@ -1319,13 +1556,31 @@ class GameRoom:
             if "prod_res" not in spec:
                 continue
             res = spec["prod_res"]
-            rate = spec["prod_rate"][lv]
+            base_rate = spec["prod_rate"][lv]
+            rate = base_rate
             if b["type"] == "farm" and self.grid[b["ty"]][b["tx"]] == "fertile":
                 rate *= 1.5
+            wb = 0.0
             if b["type"] in ("farm", "lumber", "quarry", "iron_mine"):
                 wb = self.get_warehouse_bonus(b["owner"], b["tx"], b["ty"])
-                if wb > 0:
-                    rate *= (1.0 + wb)
+            # Deposit depletion for lumber / quarry / iron_mine:
+            # - upgrades improve extraction efficiency (yield_mult) without draining faster
+            # - warehouse aura is pure bonus output (no extra deposit drain)
+            if b["type"] in ("lumber", "quarry", "iron_mine"):
+                key = (b["tx"], b["ty"])
+                ym = DEPOSIT_YIELD_MULT[lv]
+                if key in self.deposits:
+                    left = self.deposits[key]
+                    if left <= 0.0:
+                        rate = base_rate * DEPLETED_RATE_MULT * ym * (1.0 + wb)
+                    else:
+                        actual_drain = min(left, base_rate)
+                        self.deposits[key] = max(0.0, left - actual_drain)
+                        rate = actual_drain * ym * (1.0 + wb)
+                else:
+                    rate = base_rate * ym * (1.0 + wb)
+            elif wb > 0:
+                rate *= (1.0 + wb)
             iron_cost = spec.get("iron_per_unit", 0.0)
             if iron_cost > 0:
                 need = rate * iron_cost
@@ -1334,6 +1589,19 @@ class GameRoom:
                     self._add_res(b["owner"], res, rate)
             else:
                 self._add_res(b["owner"], res, rate)
+
+        # Army upkeep (no unit death spiral — low gold halves combat bonuses)
+        for owner in (1, 2):
+            ug, uw = self.get_army_upkeep(owner)
+            r = self.resources[owner]
+            if r["gold"] >= ug:
+                r["gold"] -= ug
+                self.low_gold[owner] = False
+            else:
+                r["gold"] = 0.0
+                self.low_gold[owner] = ug > 0.01
+            if uw > 0:
+                r["wood"] = max(0.0, r["wood"] - uw)
 
         # Gentle market price drift back toward equilibrium
         for k, base in BASE_MARKET_PRICES.items():
@@ -1407,7 +1675,13 @@ class GameRoom:
                 sources.append((b["x"], b["y"], r))
         for s in self.squads:
             if s["owner"] == viewer:
-                r = VISION_CATAPULT if s["type"] == "catapult" else (VISION_ARCHER if s["type"] == "archer" else VISION_INFANTRY)
+                r = (
+                    VISION_CATAPULT if s["type"] == "catapult" else
+                    VISION_ARCHER if s["type"] == "archer" else
+                    VISION_HEALER if s["type"] == "healer" else
+                    VISION_ENGINEER if s["type"] == "engineer" else
+                    VISION_INFANTRY
+                )
                 sources.append((s["x"], s["y"], r))
         return sources
 
@@ -1429,6 +1703,14 @@ class GameRoom:
         for b in self.buildings:
             if viewer in (1, 2) and b["owner"] != viewer and not self._is_visible_to(sources, b["x"], b["y"]):
                 continue
+            is_dep = 0
+            res_left = None
+            if b["type"] in ("lumber", "quarry", "iron_mine"):
+                d_left = self.deposits.get((b["tx"], b["ty"]))
+                if d_left is not None:
+                    is_dep = 1 if d_left <= 0.0 else 0
+                    if viewer is None or b["owner"] == viewer:
+                        res_left = int(math.ceil(d_left))
             vis_buildings.append({
                 "id": b["id"],
                 "o": b["owner"],
@@ -1444,6 +1726,8 @@ class GameRoom:
                 "tp": round(b["train_prog"], 2) if (viewer is None or b["owner"] == viewer) else 0.0,
                 "f": 1 if b["hit_flash"] > 0 else 0,
                 "rc": self.repair_cost_for(b) if (viewer is None or b["owner"] == viewer) else {},
+                "dep": is_dep,
+                "dl": res_left,
             })
 
         vis_squads = []
@@ -1461,6 +1745,8 @@ class GameRoom:
                 "n": self.get_squad_count(s),
                 "f": 1 if s["hit_flash"] > 0 else 0,
                 "a": round(s["facing"], 2),
+                "fm": s.get("formation", "normal"),
+                "st": s.get("stance", "normal"),
             })
 
         vis_proj = [
@@ -1500,6 +1786,12 @@ class GameRoom:
             "towers": {
                 str(p): [self.get_tower_count(p), self.get_tower_limit(p)]
                 for p in players
+            },
+            "upkeep": {
+                str(p): round(self.get_army_upkeep(p)[0], 2) for p in players
+            },
+            "low_gold": {
+                str(p): bool(self.low_gold.get(p, False)) for p in players
             },
             "market": {k: round(v, 2) for k, v in self.market_prices.items()},
             "buildings": vis_buildings,
@@ -1639,6 +1931,8 @@ async def handle_ws(client: WebSocketClient):
                         "building": VISION_BUILDING,
                         "infantry": VISION_INFANTRY,
                         "archer": VISION_ARCHER,
+                        "healer": VISION_HEALER,
+                        "engineer": VISION_ENGINEER,
                         "catapult": VISION_CATAPULT,
                     },
                 })
@@ -1699,6 +1993,8 @@ async def handle_ws(client: WebSocketClient):
                         "building": VISION_BUILDING,
                         "infantry": VISION_INFANTRY,
                         "archer": VISION_ARCHER,
+                        "healer": VISION_HEALER,
+                        "engineer": VISION_ENGINEER,
                         "catapult": VISION_CATAPULT,
                     },
                 })
