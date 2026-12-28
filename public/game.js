@@ -38,7 +38,7 @@
   const CAT_BUILDINGS = {
     econ: ["farm", "lumber", "quarry", "iron_mine"],
     base: ["house", "warehouse", "market"],
-    army: ["barracks", "armory", "blacksmith", "workshop", "tower"],
+    army: ["barracks", "armory", "blacksmith", "workshop", "tower", "wall", "gate"],
   };
 
   // -------------------------------------------------------------------------
@@ -130,9 +130,10 @@
 
   const buildButtons = document.getElementById("buildButtons");
   const contextBar = document.getElementById("contextBar");
+  const sidePanels = document.getElementById("sidePanels");
   const marketPanel = document.getElementById("marketPanel");
   const marketRows = document.getElementById("marketRows");
-  const closeMarketBtn = document.getElementById("closeMarketBtn");
+  const toggleMarketBtn = document.getElementById("toggleMarketBtn");
   const recruitPanel = document.getElementById("recruitPanel");
   const toggleRecruitBtn = document.getElementById("toggleRecruitBtn");
   const recruitQtyRow = document.getElementById("recruitQtyRow");
@@ -177,6 +178,9 @@
   let lastClickInfo = { id: null, time: 0 };
   let attackMoveArmed = false;
   let hoveredGroupKey = null;
+  let buildRot = 0; // 0 = horizontal, 1 = vertical (for wall/gate)
+  let wallDragStart = null;
+  let wallDragEnd = null;
 
   const GROUP_COLORS = {
     "1": "#c96a4b",
@@ -456,7 +460,7 @@
       minimapWrap.classList.remove("hidden");
       controlsHint.classList.remove("hidden");
       groupsBar.classList.remove("hidden");
-      recruitPanel.classList.remove("hidden");
+      sidePanels?.classList.remove("hidden");
 
       playerSwatch.style.background = teamColors(playerId).main;
       roomBadge.textContent = vsBot ? "Бот" : roomCode;
@@ -473,7 +477,8 @@
         explored = new Uint8Array(mapW * mapH);
         visibleNow = new Uint8Array(mapW * mapH);
       }
-      marketPanel.classList.add("hidden");
+      marketPanel.classList.remove("collapsed");
+      if (toggleMarketBtn) toggleMarketBtn.textContent = "−";
       endOverlay.classList.add("hidden");
       return;
     }
@@ -729,6 +734,16 @@
         <rect x="15" y="15" width="2" height="5" fill="#2d261f"/>
         <rect x="7.5" y="8.5" width="17" height="4.5" rx="1.2" fill="${stone}" stroke="${ink}" stroke-width="1.2"/>
         <path d="M6.5 9L16 2L25.5 9Z" fill="${roof}" stroke="${ink}" stroke-width="1.2" stroke-linejoin="round"/>`,
+      wall: `<rect x="3" y="10" width="26" height="16" rx="2" fill="${stone}" stroke="${ink}" stroke-width="1.2"/>
+        <rect x="3" y="19" width="26" height="7" rx="1" fill="${stoneDark}"/>
+        <rect x="4" y="7" width="5.5" height="4" rx="0.8" fill="${stone}" stroke="${ink}" stroke-width="1.1"/>
+        <rect x="13.2" y="7" width="5.5" height="4" rx="0.8" fill="${stone}" stroke="${ink}" stroke-width="1.1"/>
+        <rect x="22.5" y="7" width="5.5" height="4" rx="0.8" fill="${stone}" stroke="${ink}" stroke-width="1.1"/>`,
+      gate: `<rect x="3" y="8" width="26" height="18" rx="2" fill="${stone}" stroke="${ink}" stroke-width="1.2"/>
+        <path d="M10 26V16a6 6 0 0 1 12 0v10Z" fill="${woodDark}" stroke="${ink}" stroke-width="1.2"/>
+        <path d="M16 10v16" stroke="${ink}" stroke-width="1.1"/>
+        <rect x="4" y="5.5" width="6" height="3.5" rx="0.8" fill="${stone}" stroke="${ink}" stroke-width="1"/>
+        <rect x="22" y="5.5" width="6" height="3.5" rx="0.8" fill="${stone}" stroke="${ink}" stroke-width="1"/>`,
     };
     const inner = parts[kind] || `<rect x="6" y="6" width="20" height="20" rx="4" fill="${roof}" stroke="${ink}" stroke-width="1.2"/>`;
     return `<svg viewBox="0 0 32 30" class="cmd-icon" aria-hidden="true">${inner}</svg>`;
@@ -781,11 +796,13 @@
                 ? `Склад: +${spec.storage[0]} к хранилищу и +${Math.round((spec.aura_bonus?.[0] || 0.15) * 100)}% к добыче рядом (${spec.aura_radius || 4} кл.) · ${costFull}`
                 : kind === "market"
                   ? `Рынок: торговля (спред 18% / 12% / 7%) и +0.5 / +1.0 / +1.8 золота/с · ${costFull}`
-                  : spec.iron_per_unit
-                    ? `${spec.name}: +${spec.prod_rate[0].toFixed(2)}/с (тратит ${(spec.prod_rate[0] * spec.iron_per_unit).toFixed(1)} железа/с) · ${costFull}`
-                    : spec.prod_res
-                      ? `${spec.name}: +${spec.prod_rate[0].toFixed(1)}/с · ${costFull}`
-                      : `${spec.name} · ${costFull}`;
+                  : kind === "armory"
+                    ? `Оружейная: +10% / +16% / +22% к атаке армии (тратит 0.35–0.80 ж/с) · ${costFull}`
+                    : kind === "blacksmith"
+                      ? `Бронник: +8% / +13% / +18% к защите армии (тратит 0.35–0.80 ж/с) · ${costFull}`
+                      : spec.prod_res
+                        ? `${spec.name}: +${spec.prod_rate[0].toFixed(1)}/с · ${costFull}`
+                        : `${spec.name} · ${costFull}`;
         return `
           <button class="cmd-btn ${buildMode === kind ? "active" : ""} ${afford ? "" : "cant-afford"}" data-build="${kind}" title="${tip}">
             ${buildingIconSvg(kind)}
@@ -807,17 +824,23 @@
   }
 
   function renderMarket() {
-    if (marketPanel.classList.contains("hidden") || !gameState) return;
+    if (!gameState || marketPanel.classList.contains("collapsed")) return;
+    const hasMkt = gameState.buildings.some((b) => b.o === playerId && b.ok && b.t === "market");
     const m = gameState.market;
     const r = gameState.resources[String(playerId)];
     const spread = getMyMarketSpread();
-    const key = `${JSON.stringify(m)}:${marketLot}:${spread}:${r.wood},${r.stone},${r.iron},${r.food},${r.gold}`;
+    const key = `${hasMkt}:${JSON.stringify(m)}:${marketLot}:${spread}:${r.wood},${r.stone},${r.iron},${r.food},${r.gold}`;
     if (key === lastMarketKey) return;
     lastMarketKey = key;
 
     marketPanel.querySelectorAll(".lot-btn").forEach((b) => {
       b.classList.toggle("active", Number(b.getAttribute("data-lot")) === marketLot);
     });
+
+    if (!hasMkt) {
+      marketRows.innerHTML = `<div class="market-hint">Постройте Рынок для торговли</div>`;
+      return;
+    }
 
     marketRows.innerHTML = ["wood", "stone", "iron", "food"]
       .map((rk) => {
@@ -828,8 +851,8 @@
         return `
           <div class="market-row">
             <span class="market-name"><span class="dot ${info.cls}"></span>${info.name}</span>
-            <button class="m-btn" data-trade="buy" data-res="${rk}">Купить ${buyPrice}з</button>
-            <button class="m-btn" data-trade="sell" data-res="${rk}">Продать +${sellPrice}з</button>
+            <button class="m-btn" data-trade="buy" data-res="${rk}">−${buyPrice}з</button>
+            <button class="m-btn" data-trade="sell" data-res="${rk}">+${sellPrice}з</button>
           </div>
         `;
       })
@@ -1001,16 +1024,20 @@
     resGold.textContent = r.gold;
     resFood.textContent = r.food;
     const storedTotal = gameState.storage[pid];
-    const storedUsed = (r.wood || 0) + (r.stone || 0) + (r.iron || 0) + (r.food || 0) + (r.weapons || 0) + (r.armor || 0);
+    const storedUsed = (r.wood || 0) + (r.stone || 0) + (r.iron || 0) + (r.food || 0);
     resCap.textContent = `${storedUsed}/${storedTotal}`;
     if (resCap.parentElement) {
       const ratio = storedTotal > 0 ? storedUsed / storedTotal : 0;
-      resCap.parentElement.title = `Общий склад: ${storedUsed} из ${storedTotal} (дерево, камень, железо, еда, оружие, броня; золото без лимита)`;
+      resCap.parentElement.title = `Общий склад: ${storedUsed} из ${storedTotal} (дерево, камень, железо, еда; золото без лимита)`;
       resCap.style.color = storedUsed >= storedTotal - 0.5 ? "#b54534" : (ratio >= 0.85 ? "#c07d2b" : "");
     }
     const bn = gameState.bonuses[pid];
+    const lowIron = !!gameState.low_iron?.[pid];
+    const lowGoldB = !!gameState.low_gold?.[pid];
     bonusAtk.textContent = `+${bn[0]}%`;
     bonusDef.textContent = `+${bn[1]}%`;
+    bonusAtk.style.color = (lowIron || lowGoldB) ? "#b54534" : "";
+    bonusDef.style.color = (lowIron || lowGoldB) ? "#b54534" : "";
     const pop = gameState.pop[pid];
     resPop.textContent = `${pop[0]}/${pop[1]}`;
     const arm = gameState.army[pid];
@@ -1036,11 +1063,12 @@
 
     if (selB) {
       const spec = buildingsMeta[selB.t];
-      const upCost = selB.ok && selB.lv < 3 ? spec.upgrade_cost[selB.lv - 1] : null;
+      const maxLv = Array.isArray(spec.hp) ? spec.hp.length : 3;
+      const upCost = selB.ok && selB.lv < maxLv && spec.upgrade_cost?.[selB.lv - 1] ? spec.upgrade_cost[selB.lv - 1] : null;
       const rcKeys = Object.keys(selB.rc || {});
       const rcKey = rcKeys.length > 0 ? formatCost(selB.rc) : "";
       const dlKey = selB.dep ? "dep" : (typeof selB.dl === "number" ? Math.floor(selB.dl / 10) : "");
-      const key = `b:${selB.id}:${selB.lv}:${selB.ok}:${rcKey}:${dlKey}:${selB.q.length}:${recruitQty}:${r.wood},${r.stone},${r.iron},${r.gold}`;
+      const key = `b:${selB.id}:${selB.lv}:${selB.ok}:${selB.op || 0}:${selB.rot || 0}:${rcKey}:${dlKey}:${selB.q.length}:${recruitQty}:${r.wood},${r.stone},${r.iron},${r.gold}`;
       if (key !== lastContextKey) {
         lastContextKey = key;
         let html = `<span class="ctx-title">${spec.name} · ур.${selB.lv}</span>`;
@@ -1050,7 +1078,15 @@
             html += `<button class="ctx-btn ctx-btn-danger" id="demolishBtn">Отменить (80%)</button>`;
           }
         } else {
-          if (spec.prod_res && grid[selB.ty]) {
+          if (selB.t === "armory") {
+            const ab = Math.round((spec.atk_bonus?.[selB.lv - 1] || 0.1) * 100);
+            const iu = (spec.iron_upkeep?.[selB.lv - 1] || 0.35).toFixed(2);
+            html += `<span class="ctx-sub">+${ab}% атаке · −${iu} ж/с${gameState.low_iron?.[pid] ? " (нет железа!)" : ""}</span>`;
+          } else if (selB.t === "blacksmith") {
+            const db = Math.round((spec.def_bonus?.[selB.lv - 1] || 0.08) * 100);
+            const iu = (spec.iron_upkeep?.[selB.lv - 1] || 0.35).toFixed(2);
+            html += `<span class="ctx-sub">+${db}% защите · −${iu} ж/с${gameState.low_iron?.[pid] ? " (нет железа!)" : ""}</span>`;
+          } else if (spec.prod_res && grid[selB.ty]) {
             html += `<span class="ctx-sub">${prodLabelFor(spec, selB.lv, grid[selB.ty][selB.tx], selB)}</span>`;
           } else if (selB.t === "warehouse") {
             html += `<span class="ctx-sub">+${spec.storage[selB.lv - 1]} скл. · +${Math.round((spec.aura_bonus?.[selB.lv - 1] || 0.15) * 100)}% добыче рядом</span>`;
@@ -1059,7 +1095,13 @@
             const spPct = Math.round((spec.spread?.[selB.lv - 1] ?? marketSpread) * 100);
             const gRate = (spec.gold_rate?.[selB.lv - 1] ?? 0.5).toFixed(1);
             html += `<span class="ctx-sub">+${gRate} з/с · спред ${spPct}%</span>`;
-            html += `<button class="ctx-btn" id="openMarketBtn">Торговля</button>`;
+          }
+          if (selB.t === "barracks" || selB.t === "workshop") {
+            html += `<span class="ctx-sub" title="Нажмите ПКМ по карте, чтобы задать точку сбора">Точка сбора: ПКМ</span>`;
+          }
+          if (selB.t === "gate") {
+            html += `<button class="ctx-btn" id="toggleGateBtn">${selB.op ? "Закрыть ворота" : "Открыть ворота"}</button>`;
+            html += `<button class="ctx-btn" id="rotateBldBtn" title="Повернуть (или нажмите R при стройке)">Повернуть ↻</button>`;
           }
           if (selB.t === "barracks") {
             html += `<div class="qty-picker">` + [1, 2, 3, 5, 10].map((q) =>
@@ -1102,6 +1144,16 @@
           selectedBuildingId = null;
           lastContextKey = "";
           updateHud();
+        });
+
+        document.getElementById("toggleGateBtn")?.addEventListener("click", () => {
+          sfx.click();
+          send({ type: "toggle_gate", building_id: selB.id });
+        });
+
+        document.getElementById("rotateBldBtn")?.addEventListener("click", () => {
+          sfx.click();
+          send({ type: "rotate_bld", building_id: selB.id });
         });
 
         document.getElementById("openMarketBtn")?.addEventListener("click", () => {
@@ -1204,7 +1256,15 @@
     tacticalDial.querySelector('[data-tactic="attack_move"]')?.classList.toggle("active", allAM);
   }
 
-  closeMarketBtn.addEventListener("click", () => marketPanel.classList.add("hidden"));
+  toggleMarketBtn?.addEventListener("click", () => {
+    const collapsed = marketPanel.classList.toggle("collapsed");
+    toggleMarketBtn.textContent = collapsed ? "+" : "−";
+    if (!collapsed) {
+      lastMarketKey = "";
+      renderMarket();
+    }
+    sfx.click();
+  });
   tacticalDial?.querySelectorAll("[data-tactic]").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (selectedSquadIds.size === 0) return;
@@ -1325,6 +1385,9 @@
       dragCurrent = { x: sx, y: sy };
       if (Math.hypot(sx - dragStart.x, sy - dragStart.y) > 6) isDragging = true;
     }
+    if (wallDragStart) {
+      wallDragEnd = { tx: Math.floor(w.x), ty: Math.floor(w.y) };
+    }
   });
 
   canvas.addEventListener("mousedown", (e) => {
@@ -1347,6 +1410,17 @@
         buildMode = null;
         renderBuildButtons(true);
         return;
+      }
+      // If a Barracks or Workshop is selected, right-click sets its Rally Point
+      if (selectedBuildingId && selectedSquadIds.size === 0) {
+        const sb = gameState.buildings.find((b) => b.id === selectedBuildingId && b.o === playerId);
+        if (sb && (sb.t === "barracks" || sb.t === "workshop")) {
+          send({ type: "set_rally", building_id: sb.id, x: w.x, y: w.y });
+          ripples.push({ x: w.x, y: w.y, life: 0, maxLife: 0.45, color: teamColors(playerId).main });
+          showToast("Точка сбора установлена");
+          sfx.order();
+          return;
+        }
       }
       if (selectedSquadIds.size === 0) return;
 
@@ -1385,10 +1459,17 @@
     }
 
     if (e.button === 0) {
+      if (buildMode === "wall") {
+        const tx = Math.floor(w.x);
+        const ty = Math.floor(w.y);
+        wallDragStart = { tx, ty };
+        wallDragEnd = { tx, ty };
+        return;
+      }
       if (buildMode) {
         const tx = Math.floor(w.x);
         const ty = Math.floor(w.y);
-        send({ type: "build", kind: buildMode, tx, ty });
+        send({ type: "build", kind: buildMode, tx, ty, rot: buildRot });
         if (!e.shiftKey) buildMode = null;
         renderBuildButtons(true);
         return;
@@ -1399,7 +1480,39 @@
     }
   });
 
+  function getWallDragLine() {
+    if (!wallDragStart || !wallDragEnd) return [];
+    const dx = wallDragEnd.tx - wallDragStart.tx;
+    const dy = wallDragEnd.ty - wallDragStart.ty;
+    const tiles = [];
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      const step = dx >= 0 ? 1 : -1;
+      for (let x = wallDragStart.tx; x !== wallDragEnd.tx + step; x += step) {
+        tiles.push({ tx: x, ty: wallDragStart.ty, rot: 0 });
+      }
+    } else {
+      const step = dy >= 0 ? 1 : -1;
+      for (let y = wallDragStart.ty; y !== wallDragEnd.ty + step; y += step) {
+        tiles.push({ tx: wallDragStart.tx, ty: y, rot: 1 });
+      }
+    }
+    return tiles;
+  }
+
   window.addEventListener("mouseup", (e) => {
+    if (wallDragStart) {
+      const line = getWallDragLine();
+      for (const cell of line) {
+        if (canBuildLocal("wall", cell.tx, cell.ty)) {
+          send({ type: "build", kind: "wall", tx: cell.tx, ty: cell.ty, rot: line.length > 1 ? cell.rot : buildRot });
+        }
+      }
+      wallDragStart = null;
+      wallDragEnd = null;
+      if (!e.shiftKey && line.length <= 1) buildMode = null;
+      renderBuildButtons(true);
+      return;
+    }
     if (isPanning) {
       isPanning = false;
       panLast = null;
@@ -1481,11 +1594,25 @@
     if (!gameState || gameState.status !== "playing") return;
     const k = e.key.toLowerCase();
 
+    if (k === "r") {
+      if (buildMode === "wall" || buildMode === "gate") {
+        buildRot = buildRot ? 0 : 1;
+        sfx.click();
+        showToast(buildRot ? "Ориентация: вертикально" : "Ориентация: горизонтально");
+      } else if (selectedBuildingId) {
+        const sb = gameState.buildings.find((b) => b.id === selectedBuildingId && b.o === playerId);
+        if (sb && (sb.t === "wall" || sb.t === "gate")) {
+          sfx.click();
+          send({ type: "rotate_bld", building_id: sb.id });
+        }
+      }
+      return;
+    }
+
     if (k === "escape") {
       buildMode = null;
       selectedSquadIds.clear();
       selectedBuildingId = null;
-      marketPanel.classList.add("hidden");
       renderBuildButtons(true);
       updateHud();
       return;
@@ -1735,6 +1862,33 @@
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+        ctx.restore();
+      } else if ((b.t === "barracks" || b.t === "workshop") && b.rp) {
+        const rp = worldToScreen(b.rp[0], b.rp[1]);
+        ctx.save();
+        ctx.strokeStyle = tc.main;
+        ctx.globalAlpha = 0.72;
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(rp.x, rp.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // Rally flag pin
+        ctx.strokeStyle = "#4a3f33";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(rp.x, rp.y + 4);
+        ctx.lineTo(rp.x, rp.y - 11);
+        ctx.stroke();
+        ctx.fillStyle = tc.main;
+        ctx.beginPath();
+        ctx.moveTo(rp.x, rp.y - 11);
+        ctx.lineTo(rp.x + 9, rp.y - 7);
+        ctx.lineTo(rp.x, rp.y - 3);
+        ctx.closePath();
+        ctx.fill();
         ctx.restore();
       }
     }
@@ -2149,7 +2303,205 @@
       ctx.stroke();
       ctx.strokeStyle = ink;
       ctx.lineWidth = lw;
-    } else if (b.t === "tower") {
+    } else if (b.t === "wall") {
+      // Seamless 2-pass 2.5D auto-tiling stone wall with corner/junction bastions
+      const isConn = (tx, ty) => gameState?.buildings?.some(
+        (nb) => nb.tx === tx && nb.ty === ty && ["wall", "gate", "tower", "castle"].includes(nb.t)
+      );
+      const nL = isConn(b.tx - 1, b.ty);
+      const nR = isConn(b.tx + 1, b.ty);
+      const nU = isConn(b.tx, b.ty - 1);
+      const nD = isConn(b.tx, b.ty + 1);
+      const count = (nL ? 1 : 0) + (nR ? 1 : 0) + (nU ? 1 : 0) + (nD ? 1 : 0);
+      const isStraightH = (nL && nR && !nU && !nD) || (count === 0 && !b.rot);
+      const isStraightV = (nU && nD && !nL && !nR) || (count === 0 && !!b.rot);
+      const isBastion = !isStraightH && !isStraightV;
+
+      const thick = s * 0.42;
+      const half = thick / 2;
+      const topY = cy - half - s * 0.04;
+      const faceH = s * 0.19;
+      const pad = Math.max(1.2, lw * 1.15);
+
+      const segs = [];
+      if (nL || (count === 0 && !b.rot)) segs.push([px, topY, (nL ? s * 0.5 : s * 0.36) + (count === 0 ? s * 0.28 : 0), thick]);
+      if (nR) segs.push([cx, topY, s * 0.5 + 0.5, thick]);
+      if (nU || (count === 0 && b.rot)) segs.push([cx - half, nU ? py : cy - half - s * 0.18, thick, (nU ? s * 0.5 : s * 0.36) + (count === 0 ? s * 0.22 : 0)]);
+      if (nD) segs.push([cx - half, cy - s * 0.04, thick, s * 0.54 + 0.5]);
+      // Always include central core
+      segs.push([cx - half, topY, thick, thick]);
+
+      // Pass 1: outer dark stone border ONLY along outer edges (no black seam between connected tiles!)
+      ctx.fillStyle = ink;
+      const bTop = nU ? 0 : pad;
+      const bBot = nD ? 0 : pad;
+      const bLeft = nL ? 0 : pad;
+      const bRight = nR ? 0 : pad;
+      for (const [sx, sy, sw, sh] of segs) {
+        ctx.fillRect(sx - bLeft, sy - bTop, sw + bLeft + bRight, sh + faceH + bTop + bBot);
+      }
+      ctx.fillStyle = stoneDark;
+      for (const [sx, sy, sw, sh] of segs) {
+        ctx.fillRect(sx, sy + sh * 0.55, sw, sh * 0.45 + faceH);
+      }
+      // Subtle masonry line on horizontal walls only
+      if (s >= 26 && isStraightH) {
+        ctx.fillStyle = "rgba(74, 63, 51, 0.22)";
+        ctx.fillRect(px + s * 0.04, topY + thick + faceH * 0.4, s * 0.92, 1);
+      }
+
+      // Pass 2: seamless light stone top deck (no internal gridlines!)
+      ctx.fillStyle = stone;
+      for (const [sx, sy, sw, sh] of segs) {
+        ctx.fillRect(sx, sy, sw, sh);
+      }
+      ctx.fillStyle = "#dad3c6";
+      for (const [sx, sy, sw, sh] of segs) {
+        ctx.fillRect(sx + 1, sy + 1, Math.max(0, sw - 2), Math.max(0, Math.min(sh - 2, s * 0.10)));
+      }
+
+      // Corner / junction / end bastion pillar
+      if (isBastion) {
+        const bp = s * 0.56;
+        const bx = cx - bp / 2;
+        const by = cy - bp / 2 - s * 0.05;
+        ctx.fillStyle = stoneDark;
+        roundRect(ctx, bx, by + bp * 0.22, bp, bp * 0.92, 3);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#d1cabd";
+        roundRect(ctx, bx, by, bp, bp * 0.82, 3);
+        ctx.fill();
+        ctx.stroke();
+        // Tiny corner merlons
+        const ms = Math.max(2, s * 0.10);
+        ctx.fillStyle = stone;
+        ctx.fillRect(bx + 1.5, by + 1.5, ms, ms);
+        ctx.fillRect(bx + bp - ms - 1.5, by + 1.5, ms, ms);
+        ctx.fillRect(bx + 1.5, by + bp * 0.82 - ms - 1.5, ms, ms);
+        ctx.fillRect(bx + bp - ms - 1.5, by + bp * 0.82 - ms - 1.5, ms, ms);
+      } else if (isStraightH && s >= 24) {
+        // Clean crenellations along top edge of horizontal span
+        ctx.fillStyle = "#d8d1c4";
+        for (let i = 0; i < 3; i++) {
+          const mx = px + s * (0.14 + i * 0.29);
+          ctx.fillRect(mx, topY + 1, s * 0.16, s * 0.08);
+          ctx.strokeRect(mx, topY + 1, s * 0.16, s * 0.08);
+        }
+      } else if (isStraightV && s >= 24) {
+        ctx.fillStyle = "#d8d1c4";
+        for (let i = 0; i < 3; i++) {
+          const my = py + s * (0.12 + i * 0.29);
+          ctx.fillRect(cx - half + 1, my, s * 0.08, s * 0.16);
+          ctx.strokeRect(cx - half + 1, my, s * 0.08, s * 0.16);
+        }
+      }
+    } else if (b.t === "gate") {
+      // Clean architectural gate matched to exact wall thickness, unmistakably open vs closed
+      const isConnG = (tx, ty) => gameState?.buildings?.some(
+        (nb) => nb.tx === tx && nb.ty === ty && ["wall", "gate", "tower", "castle"].includes(nb.t)
+      );
+      const vert = b.rot ? true : ((isConnG(b.tx, b.ty - 1) || isConnG(b.tx, b.ty + 1)) && !(isConnG(b.tx - 1, b.ty) || isConnG(b.tx + 1, b.ty)));
+      const wt = s * 0.46; // matches wall width
+      const half = wt / 2;
+
+      if (vert) {
+        // Vertical gate: stone pillars at top & bottom, passage runs left <-> right
+        const x0 = cx - half;
+        const pH = s * 0.28;
+        // Passable threshold / shadow between pillars
+        ctx.fillStyle = b.op ? "#e3dccb" : "rgba(58, 46, 32, 0.16)";
+        ctx.fillRect(x0 + 1, py + pH * 0.8, wt - 2, s - pH * 1.6);
+
+        if (b.op) {
+          // OPEN: clear road arrows + wooden leaves swung aside to left edge
+          ctx.fillStyle = woodDark;
+          ctx.fillRect(x0 - s * 0.18, py + pH - s * 0.02, s * 0.20, s * 0.09);
+          ctx.fillRect(x0 - s * 0.18, py + s - pH - s * 0.07, s * 0.20, s * 0.09);
+          ctx.strokeStyle = "rgba(92, 140, 80, 0.72)";
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(px + s * 0.16, cy);
+          ctx.lineTo(px + s * 0.84, cy);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else {
+          // CLOSED: solid vertical double wooden gate + iron lock bars
+          ctx.fillStyle = woodDark;
+          ctx.strokeStyle = ink;
+          ctx.lineWidth = lw;
+          ctx.fillRect(cx - s * 0.11, py + pH * 0.85, s * 0.22, s - pH * 1.7);
+          ctx.strokeRect(cx - s * 0.11, py + pH * 0.85, s * 0.22, s - pH * 1.7);
+          ctx.fillStyle = "#5c4a38";
+          ctx.fillRect(cx - s * 0.13, cy - s * 0.06, s * 0.26, s * 0.12);
+        }
+
+        // Top & bottom stone gateposts (matching wall thickness)
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw;
+        for (const postY of [py, py + s - pH]) {
+          ctx.fillStyle = stoneDark;
+          ctx.fillRect(x0 - 2, postY + pH * 0.35, wt + 4, pH * 0.65);
+          ctx.fillStyle = "#d1cabd";
+          ctx.fillRect(x0 - 2, postY, wt + 4, pH * 0.78);
+          ctx.strokeRect(x0 - 2, postY, wt + 4, pH);
+        }
+      } else {
+        // Horizontal gate: stone pillars at left & right, passage runs top <-> bottom
+        const y0 = cy - half - s * 0.04;
+        const pW = s * 0.28;
+        ctx.fillStyle = b.op ? "#e3dccb" : "rgba(58, 46, 32, 0.16)";
+        ctx.fillRect(px + pW * 0.8, y0 + 1, s - pW * 1.6, wt + s * 0.16);
+
+        if (b.op) {
+          // OPEN: wooden leaves swung upward + clear green dashed passage line
+          ctx.fillStyle = woodDark;
+          ctx.fillRect(px + pW - s * 0.02, y0 - s * 0.16, s * 0.09, s * 0.20);
+          ctx.fillRect(px + s - pW - s * 0.07, y0 - s * 0.16, s * 0.09, s * 0.20);
+          ctx.strokeStyle = "rgba(92, 140, 80, 0.72)";
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(cx, py + s * 0.14);
+          ctx.lineTo(cx, py + s * 0.88);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else {
+          // CLOSED: solid oak gate doors + heavy crossbar
+          ctx.fillStyle = woodDark;
+          ctx.strokeStyle = ink;
+          ctx.lineWidth = lw;
+          ctx.fillRect(px + pW * 0.85, y0 + s * 0.10, s - pW * 1.7, wt * 0.90);
+          ctx.strokeRect(px + pW * 0.85, y0 + s * 0.10, s - pW * 1.7, wt * 0.90);
+          ctx.beginPath();
+          ctx.moveTo(cx, y0 + s * 0.10);
+          ctx.lineTo(cx, y0 + s * 0.10 + wt * 0.90);
+          ctx.stroke();
+          ctx.fillStyle = "#4d3e2e";
+          ctx.fillRect(px + pW * 0.9, cy - s * 0.02, s - pW * 1.8, s * 0.10);
+        }
+
+        // Left & right stone gateposts
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw;
+        for (const postX of [px, px + s - pW]) {
+          ctx.fillStyle = stoneDark;
+          ctx.fillRect(postX, y0 + wt * 0.55, pW, wt * 0.45 + s * 0.19);
+          ctx.fillStyle = "#d1cabd";
+          ctx.fillRect(postX, y0, pW, wt);
+          ctx.strokeRect(postX, y0, pW, wt + s * 0.19);
+        }
+      }
+
+      // Small unmistakable status dot (green = open, red/amber = closed)
+      ctx.fillStyle = b.op ? "#5c9e49" : "#b84a39";
+      ctx.strokeStyle = "#fdfaf5";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(cx, py + s * 0.16, Math.max(3, s * 0.075), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
       // Tapered cylindrical stone base
       ctx.fillStyle = stoneDark;
       ctx.beginPath();
@@ -2209,18 +2561,20 @@
     }
     ctx.restore();
 
-    // Level dots (1 / 2 / 3)
-    const dotR = Math.max(2, s * 0.052);
-    const startDX = cx - ((b.lv - 1) * dotR * 2.7) / 2;
-    for (let i = 0; i < b.lv; i++) {
-      ctx.fillStyle = "#2f2a24";
-      ctx.beginPath();
-      ctx.arc(startDX + i * dotR * 2.7, py + s - 4, dotR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#f9e39e";
-      ctx.beginPath();
-      ctx.arc(startDX + i * dotR * 2.7, py + s - 4, dotR * 0.62, 0, Math.PI * 2);
-      ctx.fill();
+    // Level dots (1 / 2 / 3) — skip on single-level walls and gates for clean masonry
+    if (b.t !== "wall" && b.t !== "gate") {
+      const dotR = Math.max(2, s * 0.052);
+      const startDX = cx - ((b.lv - 1) * dotR * 2.7) / 2;
+      for (let i = 0; i < b.lv; i++) {
+        ctx.fillStyle = "#2f2a24";
+        ctx.beginPath();
+        ctx.arc(startDX + i * dotR * 2.7, py + s - 4, dotR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#f9e39e";
+        ctx.beginPath();
+        ctx.arc(startDX + i * dotR * 2.7, py + s - 4, dotR * 0.62, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     // Build / HP bar
@@ -2614,7 +2968,19 @@
           ctx.stroke();
         }
         ctx.restore();
-        if (hoverTile && hoverTile.tx >= 0 && hoverTile.ty >= 0 && hoverTile.tx < mapW && hoverTile.ty < mapH) {
+        if (wallDragStart && buildMode === "wall") {
+          const line = getWallDragLine();
+          for (const cell of line) {
+            const ok = canBuildLocal("wall", cell.tx, cell.ty);
+            const cp = worldToScreen(cell.tx, cell.ty);
+            ctx.fillStyle = ok ? "rgba(107,142,94,0.34)" : "rgba(190,75,60,0.30)";
+            ctx.strokeStyle = ok ? "#557948" : "#b54534";
+            ctx.lineWidth = 2;
+            roundRect(ctx, cp.x + 2, cp.y + 2, tileSize - 4, tileSize - 4, 6);
+            ctx.fill();
+            ctx.stroke();
+          }
+        } else if (hoverTile && hoverTile.tx >= 0 && hoverTile.ty >= 0 && hoverTile.tx < mapW && hoverTile.ty < mapH) {
           const ok = canBuildLocal(buildMode, hoverTile.tx, hoverTile.ty);
           const tileKind = grid[hoverTile.ty][hoverTile.tx];
           const isFertileFarm = buildMode === "farm" && tileKind === "fertile";
@@ -2637,6 +3003,19 @@
             ctx.fill();
             ctx.stroke();
             ctx.restore();
+          }
+          if ((buildMode === "wall" || buildMode === "gate") && ok) {
+            ctx.fillStyle = "#3a322a";
+            if (buildRot) {
+              ctx.fillRect(hp.x + tileSize * 0.40, hp.y + tileSize * 0.16, tileSize * 0.20, tileSize * 0.68);
+            } else {
+              ctx.fillRect(hp.x + tileSize * 0.16, hp.y + tileSize * 0.40, tileSize * 0.68, tileSize * 0.20);
+            }
+            ctx.fillStyle = "#fdfaf5";
+            ctx.font = `700 ${Math.max(8, Math.round(tileSize * 0.20))}px Inter, Segoe UI, sans-serif`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText("R", hp.x + tileSize / 2, hp.y + tileSize / 2);
           }
           if (buildMode === "farm" && ok && buildingsMeta.farm) {
             const rate = buildingsMeta.farm.prod_rate[0] * (isFertileFarm ? 1.5 : 1);
@@ -2669,7 +3048,7 @@
         for (const b of gameState.buildings) {
           if (b.tx >= sx - 1 && b.tx <= ex + 1 && b.ty >= sy - 1 && b.ty <= ey + 1) drawBuilding(b);
         }
-        const alpha = Math.min(1, (now - lastSnapshotTime) / 60);
+        const alpha = Math.min(1, (now - lastSnapshotTime) / 98);
         for (const s of gameState.squads) drawSquad(s, alpha);
         drawGroupMarkers();
       }
@@ -2782,12 +3161,24 @@
         const ownerTag = b.o === playerId ? "своё" : "враг";
         html = `<div class="tt-title">${spec.name} · ур.${b.lv} <span class="tt-sub">(${ownerTag})</span></div>`;
         html += `<div class="tt-sub">HP: ${b.hp}/${b.mhp}${!b.ok ? ` · стройка ${Math.round(b.bp * 100)}%` : ""}</div>`;
-        if (b.ok && spec.prod_res) {
+        if (b.ok && b.t === "armory") {
+          const ab = Math.round((spec.atk_bonus?.[b.lv - 1] || 0.1) * 100);
+          const iu = (spec.iron_upkeep?.[b.lv - 1] || 0.35).toFixed(2);
+          html += `<div class="tt-accent">+${ab}% к атаке армии · −${iu} ж/с</div>`;
+        } else if (b.ok && b.t === "blacksmith") {
+          const db = Math.round((spec.def_bonus?.[b.lv - 1] || 0.08) * 100);
+          const iu = (spec.iron_upkeep?.[b.lv - 1] || 0.35).toFixed(2);
+          html += `<div class="tt-accent">+${db}% к защите армии · −${iu} ж/с</div>`;
+        } else if (b.ok && spec.prod_res) {
           html += `<div class="tt-accent">${prodLabelFor(spec, b.lv, tile, b)}</div>`;
         } else if (b.ok && b.t === "warehouse") {
           html += `<div class="tt-accent">+${spec.storage[b.lv - 1]} к складу · +${Math.round((spec.aura_bonus?.[b.lv - 1] || 0.15) * 100)}% без расхода жилы (${spec.aura_radius || 4} кл.)</div>`;
         } else if (b.ok && b.t === "workshop") {
           html += `<div class="tt-accent">Открывает Башни · сборка Катапульт (2 места)</div>`;
+        } else if (b.ok && b.t === "gate") {
+          html += `<div class="tt-accent">${b.op ? "Открыты (проходят все)" : "Закрыты (проход закрыт)"}</div>`;
+        } else if (b.ok && b.t === "wall") {
+          html += `<div class="tt-sub">Крепостная стена</div>`;
         } else if (b.ok && b.t === "market") {
           const spPct = Math.round((spec.spread?.[b.lv - 1] ?? marketSpread) * 100);
           const gRate = (spec.gold_rate?.[b.lv - 1] ?? 0.5).toFixed(1);

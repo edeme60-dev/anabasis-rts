@@ -58,31 +58,34 @@
       <button id="waitCopyBtn" class="btn btn-soft btn-sm">Скопировать ссылку</button>
     </div>
 
-    <!-- Floating Market panel -->
-    <div id="marketPanel" class="market-panel hidden">
-      <div class="panel-head">
-        <span>Рынок</span>
-        <div class="lot-picker">
-          <button class="lot-btn" data-lot="1">×1</button>
-          <button class="lot-btn active" data-lot="10">×10</button>
-          <button class="lot-btn" data-lot="25">×25</button>
+    <!-- Right-side docked collapsible panels (Recruit + Market) -->
+    <div id="sidePanels" class="side-panels hidden">
+      <aside id="recruitPanel" class="side-card">
+        <div class="panel-head">
+          <span>Найм войск</span>
+          <button id="toggleRecruitBtn" class="icon-btn" title="Свернуть / развернуть">−</button>
         </div>
-        <button id="closeMarketBtn" class="icon-btn" title="Закрыть">✕</button>
-      </div>
-      <div id="marketRows" class="market-rows"></div>
-    </div>
+        <div id="recruitBody" class="side-card-body">
+          <div class="recruit-qty-row" id="recruitQtyRow"></div>
+          <div id="recruitRows" class="recruit-rows"></div>
+        </div>
+      </aside>
 
-    <!-- Floating Quick Recruit Panel (right edge) -->
-    <aside id="recruitPanel" class="recruit-panel hidden">
-      <div class="panel-head">
-        <span>Найм войск</span>
-        <button id="toggleRecruitBtn" class="icon-btn" title="Свернуть / развернуть">−</button>
-      </div>
-      <div id="recruitBody" class="recruit-body">
-        <div class="recruit-qty-row" id="recruitQtyRow"></div>
-        <div id="recruitRows" class="recruit-rows"></div>
-      </div>
-    </aside>
+      <aside id="marketPanel" class="side-card">
+        <div class="panel-head">
+          <span>Торговля</span>
+          <div class="lot-picker">
+            <button class="lot-btn" data-lot="1">×1</button>
+            <button class="lot-btn active" data-lot="10">×10</button>
+            <button class="lot-btn" data-lot="25">×25</button>
+          </div>
+          <button id="toggleMarketBtn" class="icon-btn" title="Свернуть / развернуть">−</button>
+        </div>
+        <div id="marketBody" class="side-card-body">
+          <div id="marketRows" class="market-rows"></div>
+        </div>
+      </aside>
+    </div>
 
     <!-- Toast -->
     <div id="toast" class="toast hidden"></div>

@@ -287,18 +287,51 @@ body,
   50% { transform: scale(1.25); opacity: 1; }
 }
 
-/* Floating Market Panel */
-.market-panel {
+/* Right-side stacked collapsible panels (Recruit + Market) */
+.side-panels {
   position: fixed;
-  top: 68px;
+  top: 66px;
   right: 16px;
-  width: 280px;
-  background: var(--surface-solid);
+  width: 236px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 22;
+}
+
+.side-card {
+  background: var(--surface);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--border);
-  border-radius: 18px;
-  padding: 14px;
-  box-shadow: var(--shadow-lg);
-  z-index: 30;
+  border-radius: 16px;
+  padding: 10px 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.side-card.collapsed {
+  padding: 7px 10px;
+}
+
+.side-card.collapsed .panel-head {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.side-card.collapsed .side-card-body {
+  display: none;
+}
+
+.side-card.collapsed .lot-picker {
+  display: none;
+}
+
+.market-hint {
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+  padding: 4px 0;
 }
 
 .panel-head {
@@ -375,41 +408,17 @@ body,
   white-space: nowrap;
 }
 
-.m-btn:hover {
+.m-btn:hover:not(:disabled) {
   background: var(--p1-soft);
   border-color: var(--p1);
 }
 
-/* Right-side Quick Recruit Panel */
-.recruit-panel {
-  position: fixed;
-  top: 66px;
-  right: 16px;
-  width: 224px;
-  background: var(--surface);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 10px 12px;
-  box-shadow: var(--shadow-sm);
-  z-index: 22;
+.m-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
-.recruit-panel.collapsed {
-  width: auto;
-  padding: 7px 10px;
-}
-
-.recruit-panel.collapsed .panel-head {
-  margin-bottom: 0;
-  padding-bottom: 0;
-  border-bottom: none;
-}
-
-.recruit-panel.collapsed .recruit-body {
-  display: none;
-}
+/* Recruit panel internal layout */
 
 .recruit-qty-row {
   display: flex;
