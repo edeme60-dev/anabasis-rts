@@ -307,11 +307,11 @@ UNIT_SPECS = {
     "catapult": {
         "name": "Катапульта",
         "hp_per_unit": 85.0,
-        "dps_per_unit": 10.0,
+        "dps_per_unit": 4.0,
         "range": 5.4,
         "aggro_range": 5.8,
         "speed": 0.85,
-        "building_mult": 2.2,
+        "building_mult": 5.5,
         "pop_cost": 2,
         "upkeep_gold": 0.28,
         "upkeep_wood": 0.06,
