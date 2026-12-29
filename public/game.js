@@ -303,6 +303,14 @@
   }
 
   function teamColors(owner) {
+    if (owner === 0) {
+      return {
+        main: "#6a6054",
+        light: "#8e8273",
+        dark: "#3b342c",
+        soft: "rgba(106, 96, 84, 0.28)",
+      };
+    }
     return owner === 1 ? COLORS.p1 : COLORS.p2;
   }
 
@@ -366,6 +374,7 @@
     if (!gameState || !grid.length) return false;
     if (tx < 0 || ty < 0 || tx >= mapW || ty >= mapH) return false;
     if (gameState.buildings.some((b) => b.tx === tx && b.ty === ty)) return false;
+    if (gameState.outpost && tx === gameState.outpost.tx && ty === gameState.outpost.ty) return false;
     const spec = buildingsMeta[kind];
     if (!spec) return false;
     const allowed = spec.allow_terrain || ["grass", "fertile"];
@@ -378,7 +387,9 @@
     const near = gameState.buildings.some(
       (b) => b.o === playerId && Math.hypot(b.tx + 0.5 - (tx + 0.5), b.ty + 0.5 - (ty + 0.5)) <= buildRadius
     );
-    if (!near) return false;
+    const nearOp = gameState.outpost && gameState.outpost.o === playerId &&
+      Math.hypot(gameState.outpost.x - (tx + 0.5), gameState.outpost.y - (ty + 0.5)) <= 4.5;
+    if (!near && !nearOp) return false;
     return canAffordCost(spec.cost);
   }
 
@@ -541,6 +552,35 @@
         endBadge.classList.toggle("win", won);
         endTitle.textContent = won ? "Замок противника пал" : "Ваш Замок разрушен";
         endReason.textContent = msg.reason || "";
+        const endStatsEl = document.getElementById("endStats");
+        if (endStatsEl) {
+          const stAll = msg.stats;
+          const myId = String(playerId);
+          const opId = String(playerId === 1 ? 2 : 1);
+          const ms = stAll && stAll[myId];
+          const os = stAll && stAll[opId];
+          if (ms && os) {
+            const rows = [
+              ["Нанято юнитов", ms.recruited, os.recruited],
+              ["Уничтожено юнитов", ms.units_killed, os.units_killed],
+              ["Потери юнитов", ms.units_lost, os.units_lost],
+              ["Построено зданий", ms.built, os.built],
+              ["Улучшено зданий", ms.upgraded, os.upgraded],
+              ["Разрушено зданий", ms.buildings_destroyed, os.buildings_destroyed],
+              ["Добыто ресурсов", ms.res_gathered, os.res_gathered],
+              ["Макс. золота", ms.peak_gold, os.peak_gold],
+            ];
+            endStatsEl.innerHTML =
+              `<div class="end-stats-dur">Длительность: ${formatTime(msg.elapsed || 0)}</div>` +
+              `<div class="end-stats-head"><span>Показатель</span><span>Вы</span><span>${vsBot ? "Бот" : "Враг"}</span></div>` +
+              rows.map(([lbl, a, b]) =>
+                `<div class="end-stats-row"><span class="es-label">${lbl}</span><span class="es-me">${a}</span><span class="es-op">${b}</span></div>`
+              ).join("");
+            endStatsEl.classList.remove("hidden");
+          } else {
+            endStatsEl.classList.add("hidden");
+          }
+        }
         endOverlay.classList.remove("hidden");
         if (won) sfx.win();
         else sfx.lose();
@@ -557,13 +597,32 @@
       }
       for (const ev of msg.ev || []) {
         if (ev.t === "build" && ev.owner === playerId) sfx.build();
-        if (ev.t === "built") spawnBurst(ev.x, ev.y, 10, "#e5d7c1", 1.2);
-        if (ev.t === "upgrade" && ev.owner === playerId) { sfx.upgrade(); spawnBurst(ev.x, ev.y, 10, "#f2cf7e", 1.4); }
+        if (ev.t === "built") {
+          spawnBurst(ev.x, ev.y, 10, "#e5d7c1", 1.2);
+          ripples.push({ x: ev.x, y: ev.y, life: 0, maxLife: 0.45, color: "rgba(220, 200, 168, 0.85)" });
+        }
+        if (ev.t === "upgrade" && ev.owner === playerId) {
+          sfx.upgrade();
+          spawnBurst(ev.x, ev.y, 10, "#f2cf7e", 1.4);
+          ripples.push({ x: ev.x, y: ev.y, life: 0, maxLife: 0.52, color: "rgba(240, 198, 96, 0.9)" });
+        }
         if (ev.t === "repair" && ev.owner === playerId) { sfx.build(); spawnBurst(ev.x, ev.y, 8, "#8fb87c", 1.0); }
         if (ev.t === "spawn") { if (ev.owner === playerId) sfx.spawn(); spawnBurst(ev.x, ev.y, 6, teamColors(ev.owner).light, 0.9); }
         if (ev.t === "hit") { sfx.hit(); spawnBurst(ev.x, ev.y, 3, "#fff6ea", 0.8); }
         if (ev.t === "death") spawnBurst(ev.x, ev.y, 10, teamColors(ev.owner).main, 1.5);
         if (ev.t === "boom") { sfx.boom(); spawnBurst(ev.x, ev.y, 20, "#c89f78", 2.2); }
+        if (ev.t === "outpost_clear") {
+          spawnBurst(ev.x, ev.y, 16, "#f2cf7e", 1.8);
+          ripples.push({ x: ev.x, y: ev.y, life: 0, maxLife: 0.7, color: "rgba(240, 198, 96, 0.9)" });
+          if (ev.owner === playerId) { sfx.upgrade(); showToast("Стража Аванпоста повержена! +60 золота"); }
+          else showToast("Враг зачистил стражу Аванпоста");
+        }
+        if (ev.t === "outpost_cap") {
+          spawnBurst(ev.x, ev.y, 18, teamColors(ev.owner).light, 1.9);
+          ripples.push({ x: ev.x, y: ev.y, life: 0, maxLife: 0.75, color: teamColors(ev.owner).main });
+          if (ev.owner === playerId) { sfx.win(); showToast("Аванпост захвачен! (+0.5 з/с и зона постройки)"); }
+          else { sfx.hit(); showToast("Противник захватил Аванпост!"); }
+        }
       }
 
       updateHud();
@@ -705,6 +764,9 @@
         }
       }
     };
+    if (gameState.outpost && gameState.outpost.o === playerId) {
+      mark(gameState.outpost.x, gameState.outpost.y, 6.5);
+    }
     for (const b of gameState.buildings) {
       if (b.o !== playerId) continue;
       const r = b.t === "castle" ? visionMeta.castle : (b.t === "tower" ? visionMeta.tower : visionMeta.building);
@@ -980,7 +1042,7 @@
     const bkQ = bks.reduce((a, b) => a + (b.q?.length || 0), 0);
     const wkQ = wks.reduce((a, b) => a + (b.q?.length || 0), 0);
     const r = gameState.resources[String(playerId)] || {};
-    const key = `${recruitQty}:${bks.length}:${bkQ}:${wks.length}:${wkQ}:${r.wood},${r.stone},${r.iron},${r.gold}`;
+    const key = `${recruitQty}:${bks.length}:${bkQ}:${wks.length}:${wkQ}:${r.wood},${r.stone},${r.iron},${r.food},${r.gold}`;
     if (key === lastRecruitKey) return;
     lastRecruitKey = key;
 
@@ -1006,7 +1068,7 @@
       return `
         <button class="rec-btn ${ok ? "" : "cant-afford"}" data-rbatch="${ut}" ${enabled ? "" : "disabled"} title="${hint} · ${formatCostFull(totCost)} (${pop} мест)">
           <span>${label} ×${recruitQty}</span>
-          <span class="rec-cost">${formatCostBadges(spec.cost)}</span>
+          <span class="rec-cost">${formatCostBadges(totCost)}</span>
         </button>
       `;
     };
@@ -1220,21 +1282,34 @@
             html += `<button class="ctx-btn" id="rotateBldBtn" title="Повернуть (или нажмите R при стройке)">Повернуть ↻</button>`;
           }
           if (selB.t === "barracks") {
+            const recBtn = (ut, label, qty, hint = "") => {
+              const us = unitsMeta[ut];
+              const tot = {};
+              if (us && us.cost) for (const [k, v] of Object.entries(us.cost)) tot[k] = v * qty;
+              const ok = us ? canAffordCost(tot) : true;
+              const title = [hint, us ? formatCostFull(tot) : ""].filter(Boolean).join(" · ");
+              return `<button class="ctx-btn ${ok ? "" : "cant-afford"}" data-rec="${ut}" title="${title}">${label} ×${qty} ${us ? formatCostBadges(tot) : ""}</button>`;
+            };
             html += `<div class="qty-picker">` + [1, 2, 3, 5, 10].map((q) =>
               `<button class="qty-btn ${recruitQty === q ? "active" : ""}" data-qty="${q}">${q}</button>`
             ).join("") + `</div>`;
-            html += `<button class="ctx-btn" data-rec="infantry">Пехота ×${recruitQty}</button>`;
-            html += `<button class="ctx-btn" data-rec="archer">Лучник ×${recruitQty}</button>`;
-            html += `<button class="ctx-btn" data-rec="healer" title="Лечит пехоту и лучников">Лекарь ×${recruitQty}</button>`;
+            html += recBtn("infantry", "Пехота", recruitQty);
+            html += recBtn("archer", "Лучник", recruitQty);
+            html += recBtn("healer", "Лекарь", recruitQty, "Лечит пехоту и лучников");
             if (selB.q.length > 0) {
               html += `<button class="ctx-btn" id="cancelQBtn" title="Отменить последнего">Очередь: ${selB.q.length} ✕</button>`;
             }
           }
           if (selB.t === "workshop") {
-            const catCost = unitsMeta.catapult ? formatCostFull(unitsMeta.catapult.cost) : "";
-            const engCost = unitsMeta.engineer ? formatCostFull(unitsMeta.engineer.cost) : "";
-            html += `<button class="ctx-btn" data-rec="catapult" data-fixed-qty="1" title="2 места в армии · ${catCost}">Катапульта ×1</button>`;
-            html += `<button class="ctx-btn" data-rec="engineer" data-fixed-qty="1" title="Чинит катапульты и здания · ${engCost}">Инженер ×1</button>`;
+            const recFixedBtn = (ut, label, hint = "") => {
+              const us = unitsMeta[ut];
+              const tot = us?.cost || {};
+              const ok = us ? canAffordCost(tot) : true;
+              const title = [hint, us ? formatCostFull(tot) : ""].filter(Boolean).join(" · ");
+              return `<button class="ctx-btn ${ok ? "" : "cant-afford"}" data-rec="${ut}" data-fixed-qty="1" title="${title}">${label} ×1 ${us ? formatCostBadges(tot) : ""}</button>`;
+            };
+            html += recFixedBtn("catapult", "Катапульта", "2 места в армии");
+            html += recFixedBtn("engineer", "Инженер", "Чинит катапульты и здания");
             if (selB.q.length > 0) {
               html += `<button class="ctx-btn" id="cancelQBtn" title="Отменить последнего">Очередь: ${selB.q.length} ✕</button>`;
             }
@@ -1897,18 +1972,20 @@
         } else if (tile === "forest") {
           const ox = (h - 0.5) * s * 0.14;
           const oy = (tileHash(y, x) - 0.5) * s * 0.1;
+          const swayX = Math.sin(nowSec * 1.15 + x * 0.9 + y * 0.7) * s * 0.022;
+          const swayY = Math.cos(nowSec * 0.85 + x * 0.5 + y * 0.6) * s * 0.008;
           ctx.fillStyle = COLORS.shadow;
           ctx.beginPath();
           ctx.ellipse(px + s * 0.5 + ox, py + s * 0.66 + oy, s * 0.31, s * 0.16, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.fillStyle = COLORS.forestDark;
           ctx.beginPath();
-          ctx.arc(px + s * 0.37 + ox, py + s * 0.48 + oy, s * 0.22, 0, Math.PI * 2);
-          ctx.arc(px + s * 0.64 + ox, py + s * 0.52 + oy, s * 0.19, 0, Math.PI * 2);
+          ctx.arc(px + s * 0.37 + ox + swayX * 0.6, py + s * 0.48 + oy + swayY * 0.6, s * 0.22, 0, Math.PI * 2);
+          ctx.arc(px + s * 0.64 + ox + swayX * 0.7, py + s * 0.52 + oy + swayY * 0.5, s * 0.19, 0, Math.PI * 2);
           ctx.fill();
           ctx.fillStyle = COLORS.forestTop;
           ctx.beginPath();
-          ctx.arc(px + s * 0.5 + ox, py + s * 0.38 + oy, s * 0.23, 0, Math.PI * 2);
+          ctx.arc(px + s * 0.5 + ox + swayX, py + s * 0.38 + oy + swayY, s * 0.23, 0, Math.PI * 2);
           ctx.fill();
         } else if (tile === "stone") {
           const ox = (h - 0.5) * s * 0.12;
@@ -2010,7 +2087,17 @@
         ctx.lineTo(rp.x, rp.y);
         ctx.stroke();
         ctx.setLineDash([]);
-        // Rally flag pin
+        // Rally flag pin with subtle pulse ring & pennant wave
+        const tNow = performance.now() / 1000;
+        const pulse = (tNow * 1.1) % 1;
+        const wave = Math.sin(tNow * 5.2 + b.id) * 1.4;
+        ctx.strokeStyle = tc.main;
+        ctx.globalAlpha = (1 - pulse) * 0.58;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(rp.x, rp.y, 4 + pulse * 10, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 0.92;
         ctx.strokeStyle = "#4a3f33";
         ctx.lineWidth = 1.5;
         ctx.beginPath();
@@ -2020,7 +2107,7 @@
         ctx.fillStyle = tc.main;
         ctx.beginPath();
         ctx.moveTo(rp.x, rp.y - 11);
-        ctx.lineTo(rp.x + 9, rp.y - 7);
+        ctx.lineTo(rp.x + 10, rp.y - 7 + wave);
         ctx.lineTo(rp.x, rp.y - 3);
         ctx.closePath();
         ctx.fill();
@@ -2124,12 +2211,13 @@
         ctx.fillStyle = gold;
         ctx.beginPath(); ctx.arc(cx, py + s * 0.28, s * 0.085, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       }
-      // Team flag on keep apex
+      // Team flag on keep apex (gentle wind flutter)
+      const cWave = Math.sin(performance.now() / 220 + b.id) * s * 0.024;
       ctx.beginPath(); ctx.moveTo(cx, py + s * 0.06); ctx.lineTo(cx, py - s * 0.07); ctx.stroke();
       ctx.fillStyle = roof;
       ctx.beginPath();
       ctx.moveTo(cx, py - s * 0.07);
-      ctx.lineTo(cx + s * 0.16, py - s * 0.02);
+      ctx.lineTo(cx + s * 0.16, py - s * 0.02 + cWave);
       ctx.lineTo(cx, py + s * 0.02);
       ctx.closePath();
       ctx.fill();
@@ -2151,6 +2239,9 @@
           ctx.fillRect(px + s * 0.05, py + s * 0.47, s * 0.18, s * 0.06);
           ctx.strokeRect(px + s * 0.05, py + s * 0.47, s * 0.18, s * 0.06);
         }
+        ctx.fillStyle = stoneDark;
+        ctx.fillRect(px + s * 0.66, py + s * 0.10, s * 0.10, s * 0.20);
+        ctx.strokeRect(px + s * 0.66, py + s * 0.10, s * 0.10, s * 0.20);
         ctx.fillStyle = roof;
         ctx.beginPath();
         ctx.moveTo(px + s * 0.08, py + s * 0.34);
@@ -2879,31 +2970,31 @@
     const tc = teamColors(s.o);
     const sel = selectedSquadIds.has(s.id);
     // Stylized miniature soldier sizing
-    const r = s.t === "catapult" ? tileSize * 0.14 : tileSize * 0.11;
+    const r = s.t === "golem" ? tileSize * 0.25 : (s.t === "catapult" ? tileSize * 0.21 : (s.t === "watcher" ? tileSize * 0.16 : tileSize * 0.11));
 
     if (sel) {
-      const meta = unitsMeta[s.t];
-      if (meta) {
-        ctx.save();
-        ctx.strokeStyle = tc.soft;
-        ctx.setLineDash([4, 4]);
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, meta.range * tileSize, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
       ctx.strokeStyle = tc.main;
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, r + 2.5, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, r + 2.8, 0, Math.PI * 2);
       ctx.stroke();
     }
 
     ctx.fillStyle = COLORS.shadow;
     ctx.beginPath();
-    ctx.ellipse(p.x + 0.6, p.y + r * 0.72, r * 0.9, r * 0.4, 0, 0, Math.PI * 2);
+    ctx.ellipse(p.x + 0.6, p.y + r * 0.72, r * 0.92, r * 0.42, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    // Subtle high-contrast base disk for instant friend/foe readability in dense fights
+    ctx.save();
+    ctx.fillStyle = s.o === playerId ? "rgba(255, 250, 240, 0.55)" : "rgba(32, 42, 46, 0.36)";
+    ctx.strokeStyle = tc.dark;
+    ctx.lineWidth = s.o === playerId ? 0.9 : 1.05;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y + r * 0.14, r * 1.12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
 
     ctx.fillStyle = s.f ? "#fff8ee" : tc.main;
     ctx.strokeStyle = tc.dark;
@@ -2990,6 +3081,51 @@
       ctx.fillStyle = "#5c9448";
       ctx.fillRect(-r * 0.45, -r * 0.16, r * 0.9, r * 0.32);
       ctx.fillRect(-r * 0.16, -r * 0.45, r * 0.32, r * 0.9);
+      ctx.restore();
+    } else if (s.t === "golem") {
+      // Ancient Stone Golem guardian (mini-boss)
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(s.a);
+      // Heavy granite shoulders & torso
+      ctx.fillStyle = s.f ? "#fff8ee" : "#5e574e";
+      ctx.strokeStyle = "#2b2620";
+      ctx.lineWidth = Math.max(1.2, r * 0.14);
+      roundRect(ctx, -r * 0.72, -r * 0.95, r * 1.44, r * 1.9, r * 0.32);
+      ctx.fill();
+      ctx.stroke();
+      // Stone fists
+      ctx.fillStyle = s.f ? "#fff" : "#7b7266";
+      ctx.beginPath(); ctx.arc(r * 0.65, -r * 0.72, r * 0.38, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.arc(r * 0.65, r * 0.72, r * 0.38, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Head & glowing amber rune core/eyes
+      ctx.fillStyle = s.f ? "#fff" : "#4a433b";
+      roundRect(ctx, -r * 0.38, -r * 0.42, r * 0.76, r * 0.84, r * 0.18);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#f2b84b";
+      ctx.beginPath(); ctx.arc(r * 0.20, -r * 0.17, r * 0.13, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(r * 0.20, r * 0.17, r * 0.13, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    } else if (s.t === "watcher") {
+      // Minor Stone Guardian (fast angular beast)
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(s.a);
+      ctx.fillStyle = s.f ? "#fff8ee" : "#6c6358";
+      ctx.strokeStyle = "#2d2721";
+      ctx.lineWidth = Math.max(1.0, r * 0.16);
+      ctx.beginPath();
+      ctx.moveTo(r * 1.05, 0);
+      ctx.lineTo(-r * 0.45, -r * 0.82);
+      ctx.lineTo(-r * 0.85, 0);
+      ctx.lineTo(-r * 0.45, r * 0.82);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#e8a840";
+      ctx.beginPath(); ctx.arc(r * 0.32, -r * 0.22, r * 0.16, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(r * 0.32, r * 0.22, r * 0.16, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
     } else if (s.t === "engineer") {
       // Stylized engineer: leather apron + amber wrench accent
@@ -3164,14 +3300,33 @@
     }
 
     if (gameState) {
+      if (gameState.outpost) {
+        const op = gameState.outpost;
+        const opc = op.o === 0 ? "#8a7e6e" : teamColors(op.o).main;
+        miniCtx.save();
+        miniCtx.translate(op.x * tw, op.y * th);
+        miniCtx.rotate(Math.PI / 4);
+        miniCtx.fillStyle = opc;
+        miniCtx.strokeStyle = "#fffaf0";
+        miniCtx.lineWidth = 1.1;
+        miniCtx.fillRect(-3.6, -3.6, 7.2, 7.2);
+        miniCtx.strokeRect(-3.6, -3.6, 7.2, 7.2);
+        miniCtx.restore();
+      }
       for (const b of gameState.buildings) {
         miniCtx.fillStyle = teamColors(b.o).main;
         const sz = b.t === "castle" ? 5 : 3.2;
         miniCtx.fillRect(b.tx * tw - sz * 0.25, b.ty * th - sz * 0.25, sz, sz);
       }
       for (const s of gameState.squads) {
-        miniCtx.fillStyle = s.o === playerId ? "#ffefe8" : "#d9f0ec";
-        miniCtx.fillRect(s.x * tw - 1.5, s.y * th - 1.5, 3, 3);
+        const isMe = s.o === playerId;
+        miniCtx.fillStyle = teamColors(s.o).main;
+        miniCtx.strokeStyle = isMe ? "#fffaf0" : "#1f2629";
+        miniCtx.lineWidth = 0.9;
+        miniCtx.beginPath();
+        miniCtx.arc(s.x * tw, s.y * th, s.t === "catapult" ? 2.6 : 2.0, 0, Math.PI * 2);
+        miniCtx.fill();
+        miniCtx.stroke();
       }
       // Crisp colored markers for player's control groups on minimap
       for (const k of Object.keys(controlGroups)) {
@@ -3247,6 +3402,13 @@
           ctx.arc(p.x, p.y, buildRadius * tileSize, 0, Math.PI * 2);
           ctx.stroke();
         }
+        if (gameState.outpost && gameState.outpost.o === playerId) {
+          const opp = worldToScreen(gameState.outpost.x, gameState.outpost.y);
+          ctx.strokeStyle = "rgba(196, 152, 74, 0.35)";
+          ctx.beginPath();
+          ctx.arc(opp.x, opp.y, 4.5 * tileSize, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.restore();
         if (wallDragStart && buildMode === "wall") {
           const line = getWallDragLine();
@@ -3280,6 +3442,18 @@
             ctx.lineWidth = 1.4;
             ctx.beginPath();
             ctx.arc(hp.x + tileSize / 2, hp.y + tileSize / 2, rad, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+          } else if (buildMode === "tower" && ok && buildingsMeta.tower) {
+            const tRng = Array.isArray(buildingsMeta.tower.range) ? buildingsMeta.tower.range[0] : (buildingsMeta.tower.range || 5.0);
+            ctx.save();
+            ctx.fillStyle = "rgba(196, 98, 68, 0.08)";
+            ctx.strokeStyle = "rgba(196, 98, 68, 0.58)";
+            ctx.setLineDash([6, 4]);
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.arc(hp.x + tileSize / 2, hp.y + tileSize / 2, tRng * tileSize, 0, Math.PI * 2);
             ctx.fill();
             ctx.stroke();
             ctx.restore();
@@ -3325,12 +3499,161 @@
       });
 
       if (gameState) {
+        // Central Guarded Outpost (Platsdarm)
+        if (gameState.outpost) {
+          const op = gameState.outpost;
+          const opp = worldToScreen(op.x, op.y);
+          const opCol = op.o === 0 ? teamColors(0) : teamColors(op.o);
+          const capR = 2.4 * tileSize;
+          ctx.save();
+          // Ground capture circle
+          ctx.fillStyle = op.o === 0 ? "rgba(106, 96, 84, 0.09)" : opCol.soft;
+          ctx.strokeStyle = op.ct ? "#d97a2b" : (op.g ? "rgba(106, 96, 84, 0.5)" : opCol.main);
+          ctx.setLineDash(op.g ? [4, 4] : [7, 5]);
+          ctx.lineWidth = op.ct ? 2.2 : 1.5;
+          ctx.beginPath();
+          ctx.arc(opp.x, opp.y, capR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.setLineDash([]);
+          // Capture progress arc
+          if (op.cp > 0 && op.co) {
+            ctx.strokeStyle = teamColors(op.co).main;
+            ctx.lineWidth = 4.0;
+            ctx.beginPath();
+            ctx.arc(opp.x, opp.y, capR - 2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * op.cp);
+            ctx.stroke();
+          }
+          // Stone pedestal monolith
+          const s = tileSize;
+          ctx.fillStyle = "rgba(58, 46, 32, 0.22)";
+          ctx.beginPath();
+          ctx.ellipse(opp.x, opp.y + s * 0.26, s * 0.44, s * 0.18, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#b8afa2";
+          ctx.strokeStyle = "#4a3f33";
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(opp.x, opp.y + s * 0.04, s * 0.34, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = op.o === 0 ? "#8a7e6e" : opCol.main;
+          ctx.beginPath();
+          ctx.arc(opp.x, opp.y + s * 0.04, s * 0.18, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          // Tall waving banner flag
+          const ow = Math.sin(nowSec * 4.4) * s * 0.032;
+          ctx.strokeStyle = "#3f362c";
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.moveTo(opp.x, opp.y + s * 0.02);
+          ctx.lineTo(opp.x, opp.y - s * 0.62);
+          ctx.stroke();
+          ctx.fillStyle = op.o === 0 ? "#9c9182" : opCol.main;
+          ctx.beginPath();
+          ctx.moveTo(opp.x, opp.y - s * 0.62);
+          ctx.lineTo(opp.x + s * 0.38, opp.y - s * 0.50 + ow);
+          ctx.lineTo(opp.x, opp.y - s * 0.38);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          // Guard lock hint
+          if (op.g) {
+            ctx.fillStyle = "#3d362e";
+            ctx.font = `700 ${Math.max(9, Math.round(s * 0.22))}px Inter, Segoe UI, sans-serif`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText("⚔", opp.x, opp.y + s * 0.05);
+          }
+          ctx.restore();
+        }
+
+        // Range / aura rings for selected buildings and small unit selections
+        const drawRangeRing = (wx, wy, radTiles, fillCol, strokeCol) => {
+          const sp = worldToScreen(wx, wy);
+          ctx.save();
+          ctx.fillStyle = fillCol;
+          ctx.strokeStyle = strokeCol;
+          ctx.setLineDash([6, 4]);
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, radTiles * tileSize, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        };
+        if (selectedBuildingIds.size > 0 || selectedBuildingId) {
+          for (const b of gameState.buildings) {
+            if (b.o !== playerId) continue;
+            if (!selectedBuildingIds.has(b.id) && b.id !== selectedBuildingId) continue;
+            const spec = buildingsMeta[b.t];
+            if (!spec) continue;
+            if (b.t === "warehouse") {
+              drawRangeRing(b.tx + 0.5, b.ty + 0.5, spec.aura_radius || 4.0, "rgba(196, 152, 74, 0.08)", "rgba(176, 128, 48, 0.6)");
+            } else if (b.t === "tower" || b.t === "castle") {
+              const r = Array.isArray(spec.range) ? (spec.range[b.lv - 1] || spec.range[0]) : (spec.range || 0);
+              if (r > 0) drawRangeRing(b.tx + 0.5, b.ty + 0.5, r, "rgba(196, 98, 68, 0.06)", "rgba(196, 98, 68, 0.5)");
+            }
+          }
+        }
+        if (selectedSquadIds.size > 0 && selectedSquadIds.size <= 5) {
+          for (const s of gameState.squads) {
+            if (s.o !== playerId || !selectedSquadIds.has(s.id)) continue;
+            const us = unitsMeta[s.t];
+            if (!us || !us.range) continue;
+            if (s.t === "catapult") {
+              drawRangeRing(s.x, s.y, us.range, "rgba(196, 98, 68, 0.05)", "rgba(196, 98, 68, 0.5)");
+            } else if (s.t === "archer") {
+              drawRangeRing(s.x, s.y, us.range, "rgba(196, 98, 68, 0.04)", "rgba(180, 96, 68, 0.38)");
+            } else if (s.t === "healer") {
+              drawRangeRing(s.x, s.y, us.range, "rgba(92, 158, 73, 0.07)", "rgba(92, 158, 73, 0.52)");
+            } else if (s.t === "engineer") {
+              drawRangeRing(s.x, s.y, us.range, "rgba(74, 126, 168, 0.07)", "rgba(74, 126, 168, 0.52)");
+            }
+          }
+        }
+
         // Draw low buildings first (farm, wall, gate), normal next, tall structures (tower, castle) ALWAYS on top
         const layerOf = (t) => (t === "farm" || t === "wall" || t === "gate") ? 0 : ((t === "tower" || t === "castle") ? 2 : 1);
         const visB = gameState.buildings
           .filter((b) => b.tx >= sx - 1 && b.tx <= ex + 1 && b.ty >= sy - 1 && b.ty <= ey + 1)
           .sort((a, b) => layerOf(a.t) - layerOf(b.t) || a.ty - b.ty);
-        for (const b of visB) drawBuilding(b);
+        for (const b of visB) {
+          drawBuilding(b);
+          // Subtle smoke & embers on heavily damaged buildings
+          if (b.ok && b.mhp > 0) {
+            // Ambient chimney smoke for Blacksmith, Armory & Houses
+            if ((b.t === "blacksmith" || b.t === "armory" || b.t === "house") && Math.random() < (b.t === "house" ? 0.022 : 0.035)) {
+              const ox = b.t === "blacksmith" ? 0.68 : (b.t === "armory" ? 0.62 : (b.lv >= 2 ? 0.71 : 0.69));
+              const oy = b.t === "house" ? (b.lv >= 2 ? 0.10 : 0.17) : 0.16;
+              particles.push({
+                x: b.tx + ox + (Math.random() - 0.5) * 0.025,
+                y: b.ty + oy,
+                vx: 0.12 + Math.random() * 0.08,
+                vy: -0.38 - Math.random() * 0.20,
+                life: 0,
+                maxLife: 1.0 + Math.random() * 0.45,
+                size: (b.t === "house" ? 1.9 : 2.3) + Math.random() * 1.7,
+                color: b.t === "house" ? "rgba(210, 204, 194, 0.44)" : "rgba(182, 174, 162, 0.44)",
+              });
+            }
+            const hpPct = b.hp / b.mhp;
+            if (hpPct < 0.45 && Math.random() < (hpPct < 0.20 ? 0.14 : 0.06)) {
+              const isEmber = hpPct < 0.20 && Math.random() < 0.28;
+              particles.push({
+                x: b.tx + 0.32 + Math.random() * 0.36,
+                y: b.ty + 0.22 + Math.random() * 0.22,
+                vx: (Math.random() - 0.5) * 0.22,
+                vy: -0.55 - Math.random() * 0.45,
+                life: 0,
+                maxLife: isEmber ? 0.45 + Math.random() * 0.25 : 0.85 + Math.random() * 0.45,
+                size: isEmber ? 2.1 : 3.2 + Math.random() * 2.8,
+                color: isEmber ? "#e07a38" : (hpPct < 0.20 ? "rgba(68, 60, 52, 0.72)" : "rgba(115, 108, 98, 0.55)"),
+              });
+            }
+          }
+        }
         const alpha = Math.min(1, (now - lastSnapshotTime) / 98);
         for (const s of gameState.squads) drawSquad(s, alpha);
         drawGroupMarkers();
@@ -3367,6 +3690,10 @@
           ctx.strokeStyle = "#3f3b35";
           ctx.lineWidth = 1;
           ctx.stroke();
+        }
+        if (pr.t >= pr.dur && pr.kind === "boulder") {
+          spawnBurst(pr.x2, pr.y2, 7, "#b7a58d", 1.15);
+          ripples.push({ x: pr.x2, y: pr.y2, life: 0, maxLife: 0.36, color: "rgba(164, 142, 114, 0.75)" });
         }
         return pr.t < pr.dur;
       });
