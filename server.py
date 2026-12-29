@@ -28,7 +28,7 @@ TICK_DT = 1.0 / TICK_RATE
 ECON_INTERVAL = 1.0
 
 BASE_STORAGE = 500
-TAX_PER_CITIZEN = 0.065  # gold/sec per citizen
+TAX_PER_CITIZEN = 0.04  # gold/sec per citizen
 FOOD_PER_CITIZEN = 0.09  # food/sec per citizen
 ARMY_POP_RATIO = 0.30
 BUILD_RADIUS = 6.2
@@ -122,7 +122,7 @@ BUILDINGS = {
             {"wood": 90, "stone": 75, "iron": 25, "gold": 70},
         ],
         "spread": [0.18, 0.12, 0.07],
-        "gold_rate": [0.5, 1.0, 1.8],
+        "gold_rate": [0.3, 0.65, 1.1],
     },
     "farm": {
         "name": "Ферма",
@@ -271,9 +271,11 @@ UNIT_SPECS = {
         "range": 0.85,
         "aggro_range": 3.4,
         "speed": 1.75,
-        "building_mult": 1.28,
+        "building_mult": 0.45,
+        "gate_mult": 0.85,
+        "wall_mult": 0.20,
         "pop_cost": 1,
-        "upkeep_gold": 0.08,
+        "upkeep_gold": 0.10,
         "cost": {"wood": 12, "stone": 0, "iron": 4, "gold": 10},
         "train_time": 3.2,
     },
@@ -284,9 +286,9 @@ UNIT_SPECS = {
         "range": 3.3,
         "aggro_range": 4.2,
         "speed": 1.60,
-        "building_mult": 0.68,
+        "building_mult": 0.0,
         "pop_cost": 1,
-        "upkeep_gold": 0.08,
+        "upkeep_gold": 0.10,
         "cost": {"wood": 18, "stone": 0, "iron": 2, "gold": 12},
         "train_time": 3.6,
     },
@@ -300,7 +302,7 @@ UNIT_SPECS = {
         "speed": 1.65,
         "building_mult": 0.0,
         "pop_cost": 1,
-        "upkeep_gold": 0.10,
+        "upkeep_gold": 0.12,
         "cost": {"wood": 10, "stone": 0, "iron": 0, "gold": 16},
         "train_time": 4.0,
     },
@@ -313,7 +315,7 @@ UNIT_SPECS = {
         "speed": 0.85,
         "building_mult": 5.5,
         "pop_cost": 2,
-        "upkeep_gold": 0.28,
+        "upkeep_gold": 0.35,
         "upkeep_wood": 0.06,
         "cost": {"wood": 45, "stone": 20, "iron": 12, "gold": 30},
         "train_time": 8.0,
@@ -329,7 +331,7 @@ UNIT_SPECS = {
         "speed": 1.50,
         "building_mult": 0.0,
         "pop_cost": 1,
-        "upkeep_gold": 0.10,
+        "upkeep_gold": 0.12,
         "cost": {"wood": 14, "stone": 0, "iron": 4, "gold": 18},
         "train_time": 4.5,
     },
@@ -877,6 +879,26 @@ class GameRoom:
         self.events.append({"t": "upgrade", "x": b["x"], "y": b["y"], "owner": owner})
         return True, ""
 
+    def upgrade_batch(self, owner: int, bld_ids: List[int]) -> Tuple[bool, str]:
+        id_set = set(bld_ids)
+        cands = [
+            b for b in self.buildings
+            if b["owner"] == owner and b["id"] in id_set and b["built"]
+            and b["level"] < len(BUILDINGS[b["type"]]["hp"])
+        ]
+        if not cands:
+            return False, "Нет зданий для улучшения"
+        # Upgrade lower-level buildings first (1->2 before 2->3)
+        cands.sort(key=lambda b: b["level"])
+        upgraded = 0
+        for b in cands:
+            ok, _ = self.upgrade_building(owner, b["id"])
+            if ok:
+                upgraded += 1
+        if upgraded == 0:
+            return False, "Не хватает ресурсов для улучшения"
+        return False, f"Улучшено: {upgraded} из {len(cands)}"
+
     def repair_cost_for(self, b: dict) -> Dict[str, int]:
         if not b["built"] or b["hp"] >= b["max_hp"] - 0.5:
             return {}
@@ -1183,6 +1205,8 @@ class GameRoom:
                 s["target_squad"] = target_id
                 s["target_building"] = None
             else:
+                if UNIT_SPECS[s["type"]].get("building_mult", 0.0) <= 0.0:
+                    continue
                 s["target_building"] = target_id
                 s["target_squad"] = None
 
@@ -1225,6 +1249,8 @@ class GameRoom:
             ok, err = self.place_building(owner, str(msg.get("kind", "")), _int(msg.get("tx")), _int(msg.get("ty")), _int(msg.get("rot", 0), 0))
         elif t == "upgrade":
             ok, err = self.upgrade_building(owner, _int(msg.get("building_id")))
+        elif t == "upgrade_batch":
+            ok, err = self.upgrade_batch(owner, _ids(msg.get("building_ids", [])))
         elif t == "repair":
             ok, err = self.repair_building(owner, _int(msg.get("building_id")))
         elif t == "demolish":
@@ -1439,7 +1465,7 @@ class GameRoom:
                         if d < best_d:
                             best_d = d
                             tgt_s = o
-                if not tgt_s:
+                if not tgt_s and spec.get("building_mult", 0.0) > 0.0:
                     best_bd = (spec["range"] + 0.55) if is_hold else spec["aggro_range"]
                     for ob in self.buildings:
                         if ob["owner"] != s["owner"] and ob["hp"] > 0:
@@ -1476,27 +1502,36 @@ class GameRoom:
                 elif not is_hold:
                     move_x, move_y = tgt_s["x"], tgt_s["y"]
             elif tgt_b:
-                d = dist(s["x"], s["y"], tgt_b["x"], tgt_b["y"])
-                s["facing"] = math.atan2(tgt_b["y"] - s["y"], tgt_b["x"] - s["x"])
-                if d <= spec["range"] + 0.55:
-                    tgt_b["hp"] -= my_dps * spec["building_mult"] * dt
-                    tgt_b["hit_flash"] = 0.12
-                    if s["shot_cd"] <= 0:
-                        s["shot_cd"] = 1.6 if s["type"] == "catapult" else 0.65
-                        if s["type"] == "catapult":
-                            self.projectiles.append({
-                                "x1": s["x"], "y1": s["y"], "x2": tgt_b["x"], "y2": tgt_b["y"],
-                                "owner": s["owner"], "kind": "boulder",
-                            })
-                        elif s["type"] == "archer":
-                            self.projectiles.append({
-                                "x1": s["x"], "y1": s["y"], "x2": tgt_b["x"], "y2": tgt_b["y"],
-                                "owner": s["owner"], "kind": "arrow",
-                            })
-                        else:
-                            self.events.append({"t": "hit", "x": tgt_b["x"], "y": tgt_b["y"]})
-                elif not is_hold:
-                    move_x, move_y = tgt_b["x"], tgt_b["y"]
+                b_mult = (
+                    spec.get("gate_mult", spec["building_mult"]) if tgt_b["type"] == "gate" else
+                    spec.get("wall_mult", spec["building_mult"]) if tgt_b["type"] == "wall" else
+                    spec["building_mult"]
+                )
+                if b_mult <= 0.0:
+                    s["target_building"] = None
+                    tgt_b = None
+                else:
+                    d = dist(s["x"], s["y"], tgt_b["x"], tgt_b["y"])
+                    s["facing"] = math.atan2(tgt_b["y"] - s["y"], tgt_b["x"] - s["x"])
+                    if d <= spec["range"] + 0.55:
+                        tgt_b["hp"] -= my_dps * b_mult * dt
+                        tgt_b["hit_flash"] = 0.12
+                        if s["shot_cd"] <= 0:
+                            s["shot_cd"] = 1.6 if s["type"] == "catapult" else 0.65
+                            if s["type"] == "catapult":
+                                self.projectiles.append({
+                                    "x1": s["x"], "y1": s["y"], "x2": tgt_b["x"], "y2": tgt_b["y"],
+                                    "owner": s["owner"], "kind": "boulder",
+                                })
+                            elif s["type"] == "archer":
+                                self.projectiles.append({
+                                    "x1": s["x"], "y1": s["y"], "x2": tgt_b["x"], "y2": tgt_b["y"],
+                                    "owner": s["owner"], "kind": "arrow",
+                                })
+                            else:
+                                self.events.append({"t": "hit", "x": tgt_b["x"], "y": tgt_b["y"]})
+                    elif not is_hold:
+                        move_x, move_y = tgt_b["x"], tgt_b["y"]
             elif s["path"]:
                 wx, wy = s["path"][0]
                 if dist(s["x"], s["y"], wx, wy) < 0.22:
