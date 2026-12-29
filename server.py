@@ -335,6 +335,34 @@ UNIT_SPECS = {
         "cost": {"wood": 14, "stone": 0, "iron": 4, "gold": 18},
         "train_time": 4.5,
     },
+    "golem": {
+        "name": "Каменный голем",
+        "hp_per_unit": 220.0,
+        "dps_per_unit": 15.0,
+        "range": 0.95,
+        "aggro_range": 4.2,
+        "speed": 1.10,
+        "building_mult": 0.50,
+        "pop_cost": 0,
+        "upkeep_gold": 0.0,
+        "cost": {},
+        "train_time": 99.0,
+        "neutral": True,
+    },
+    "watcher": {
+        "name": "Малый страж",
+        "hp_per_unit": 95.0,
+        "dps_per_unit": 9.0,
+        "range": 0.85,
+        "aggro_range": 4.2,
+        "speed": 1.55,
+        "building_mult": 0.35,
+        "pop_cost": 0,
+        "upkeep_gold": 0.0,
+        "cost": {},
+        "train_time": 99.0,
+        "neutral": True,
+    },
 }
 
 STARTING_RESOURCES = {
@@ -348,6 +376,15 @@ STARTING_RESOURCES = {
 }
 
 P1_CASTLE = (6, 25)
+OUTPOST_POS = (24, 16)
+OUTPOST_CAP_RADIUS = 2.4
+OUTPOST_CAP_TIME = 10.0
+OUTPOST_GOLD_RATE = 0.5
+OUTPOST_VISION = 6.5
+OUTPOST_BUILD_RADIUS = 4.5
+OUTPOST_LEASH = 5.5
+OUTPOST_REWARD_GOLD = 60.0
+OUTPOST_REGEN = 3.0
 
 
 def dist(x1: float, y1: float, x2: float, y2: float) -> float:
@@ -589,6 +626,20 @@ class GameRoom:
         self.market_prices = dict(BASE_MARKET_PRICES)
         self.resources = {1: dict(STARTING_RESOURCES), 2: dict(STARTING_RESOURCES)}
         self.population = {1: 20.0, 2: 20.0}
+        self.stats = {
+            p: {
+                "built": 0,
+                "upgraded": 0,
+                "recruited": 0,
+                "units_lost": 0,
+                "units_killed": 0,
+                "buildings_lost": 0,
+                "buildings_destroyed": 0,
+                "res_gathered": 0.0,
+                "peak_gold": float(STARTING_RESOURCES["gold"]),
+            }
+            for p in (1, 2)
+        }
 
         # P1 Castle (bottom-left) + initial 3 separate infantry units
         p1x, p1y = P1_CASTLE
@@ -601,6 +652,29 @@ class GameRoom:
         self._spawn_building(2, "castle", p2x, p2y, built=True)
         for ox, oy in ((-1.6, 0.7), (-2.2, 0.1), (-1.7, -0.5)):
             self._spawn_squad(2, "infantry", p2x + ox, p2y + oy, count=1)
+
+        # Central Guarded Outpost (Platsdarm) + neutral stone guardians
+        opx, opy = OUTPOST_POS
+        self.outpost = {
+            "tx": opx,
+            "ty": opy,
+            "x": opx + 0.5,
+            "y": opy + 0.5,
+            "owner": 0,
+            "cap_owner": 0,
+            "cap_prog": 0.0,
+            "contested": False,
+            "guards_alive": True,
+        }
+        guard_spawns = (
+            ("golem", opx + 0.5, opy - 0.85),
+            ("watcher", opx - 0.65, opy + 1.05),
+            ("watcher", opx + 1.65, opy + 1.05),
+        )
+        for gt, gx, gy in guard_spawns:
+            gs = self._spawn_squad(0, gt, gx, gy, count=1)
+            gs["home"] = (gx, gy)
+            gs["last_hit_by"] = 0
 
     def _new_id(self) -> int:
         i = self.next_id
@@ -789,20 +863,31 @@ class GameRoom:
             r[k] = max(0.0, r[k] - v)
 
     def _add_res(self, owner: int, key: str, amt: float):
+        if amt <= 0.0:
+            return
         if key == "gold":
             self.resources[owner]["gold"] += amt
+            if self.resources[owner]["gold"] > self.stats[owner]["peak_gold"]:
+                self.stats[owner]["peak_gold"] = self.resources[owner]["gold"]
+            self.stats[owner]["res_gathered"] += amt
         else:
             cap = self.get_storage_cap(owner)
             used = self.get_storage_used(owner)
             space = max(0.0, cap - used)
             if space > 0.0:
-                self.resources[owner][key] += min(amt, space)
+                added = min(amt, space)
+                self.resources[owner][key] += added
+                self.stats[owner]["res_gathered"] += added
 
     def _is_tile_occupied(self, tx: int, ty: int) -> bool:
+        if hasattr(self, "outpost") and tx == self.outpost["tx"] and ty == self.outpost["ty"]:
+            return True
         return any(b["tx"] == tx and b["ty"] == ty for b in self.buildings)
 
     def _is_walk_blocked(self, tx: int, ty: int) -> bool:
         if tx < 0 or ty < 0 or tx >= MAP_W or ty >= MAP_H:
+            return True
+        if hasattr(self, "outpost") and tx == self.outpost["tx"] and ty == self.outpost["ty"]:
             return True
         for b in self.buildings:
             if b["tx"] == tx and b["ty"] == ty:
@@ -840,7 +925,12 @@ class GameRoom:
             b["owner"] == owner and dist(b["x"], b["y"], tx + 0.5, ty + 0.5) <= BUILD_RADIUS
             for b in self.buildings
         )
-        if not near_friendly:
+        near_outpost = (
+            hasattr(self, "outpost")
+            and self.outpost["owner"] == owner
+            and dist(self.outpost["x"], self.outpost["y"], tx + 0.5, ty + 0.5) <= OUTPOST_BUILD_RADIUS
+        )
+        if not near_friendly and not near_outpost:
             return False, "Слишком далеко от базы"
 
         if not self._can_afford(owner, spec["cost"]):
@@ -854,6 +944,7 @@ class GameRoom:
         self._pay(owner, BUILDINGS[kind]["cost"])
         b = self._spawn_building(owner, kind, tx, ty, built=False)
         b["rot"] = 1 if int(rot) % 2 == 1 else 0
+        self.stats[owner]["built"] += 1
         self.events.append({"t": "build", "x": b["x"], "y": b["y"], "owner": owner})
         return True, ""
 
@@ -876,6 +967,7 @@ class GameRoom:
         gain = new_max - b["max_hp"]
         b["max_hp"] = new_max
         b["hp"] = min(new_max, b["hp"] + gain)
+        self.stats[owner]["upgraded"] += 1
         self.events.append({"t": "upgrade", "x": b["x"], "y": b["y"], "owner": owner})
         return True, ""
 
@@ -1307,8 +1399,8 @@ class GameRoom:
                 self.bot_timer = 2.0
                 self._step_bot()
 
-        # Precompute combat bonuses per player
-        bonuses = {1: self.get_army_bonuses(1), 2: self.get_army_bonuses(2)}
+        # Precompute combat bonuses per player (0 = neutral monsters)
+        bonuses = {0: (0.0, 0.0), 1: self.get_army_bonuses(1), 2: self.get_army_bonuses(2)}
 
         # Buildings: construction, training, defense fire
         for b in self.buildings:
@@ -1445,6 +1537,23 @@ class GameRoom:
                                 "owner": s["owner"], "kind": "repair",
                             })
 
+            # Neutral monster leash & out-of-combat regen
+            if s["owner"] == 0:
+                op = self.outpost
+                if tgt_s and dist(tgt_s["x"], tgt_s["y"], op["x"], op["y"]) > OUTPOST_LEASH:
+                    s["target_squad"] = None
+                    tgt_s = None
+                if dist(s["x"], s["y"], op["x"], op["y"]) > OUTPOST_LEASH:
+                    s["target_squad"] = None
+                    s["target_building"] = None
+                    tgt_s = tgt_b = None
+                if not tgt_s and not tgt_b:
+                    hx, hy = s.get("home", (op["x"], op["y"]))
+                    if dist(s["x"], s["y"], hx, hy) > 0.35:
+                        s["path"] = [(hx, hy)]
+                    elif s["hp"] > 0 and s["hit_flash"] <= 0 and s["hp"] < s["max_hp"]:
+                        s["hp"] = min(s["max_hp"], s["hp"] + OUTPOST_REGEN * dt)
+
             # Auto-acquire nearest enemy:
             # - hold stance: only within own attack range (never chase!)
             # - attack_move stance: acquire even while marching along path
@@ -1461,11 +1570,13 @@ class GameRoom:
                 best_d = spec["range"] if is_hold else spec["aggro_range"]
                 for o in self.squads:
                     if o["owner"] != s["owner"] and o["hp"] > 0:
+                        if s["owner"] == 0 and dist(o["x"], o["y"], self.outpost["x"], self.outpost["y"]) > OUTPOST_LEASH:
+                            continue
                         d = dist(s["x"], s["y"], o["x"], o["y"])
                         if d < best_d:
                             best_d = d
                             tgt_s = o
-                if not tgt_s and spec.get("building_mult", 0.0) > 0.0:
+                if not tgt_s and s["owner"] != 0 and spec.get("building_mult", 0.0) > 0.0:
                     best_bd = (spec["range"] + 0.55) if is_hold else spec["aggro_range"]
                     for ob in self.buildings:
                         if ob["owner"] != s["owner"] and ob["hp"] > 0:
@@ -1485,6 +1596,8 @@ class GameRoom:
                     fm_def = 0.15 if tgt_s.get("formation") == "tight" else 0.0
                     tgt_s["hp"] -= my_dps * dt * max(0.25, 1.0 - def_b - fm_def)
                     tgt_s["hit_flash"] = 0.12
+                    if tgt_s["owner"] == 0 and s["owner"] in (1, 2):
+                        tgt_s["last_hit_by"] = s["owner"]
                     if s["shot_cd"] <= 0:
                         s["shot_cd"] = 1.6 if s["type"] == "catapult" else (0.55 if s["type"] == "archer" else 0.7)
                         if s["type"] == "catapult":
@@ -1575,19 +1688,67 @@ class GameRoom:
 
         # Remove dead squads / buildings
         alive_s = []
+        dead_neutral_killer = 0
         for s in self.squads:
             if s["hp"] > 0:
                 alive_s.append(s)
             else:
-                self.events.append({"t": "death", "x": s["x"], "y": s["y"], "owner": s["owner"]})
+                owner = s["owner"]
+                if owner in (1, 2):
+                    other = 2 if owner == 1 else 1
+                    self.stats[owner]["units_lost"] += 1
+                    self.stats[other]["units_killed"] += 1
+                else:
+                    killer = s.get("last_hit_by", 0)
+                    if killer in (1, 2):
+                        dead_neutral_killer = killer
+                self.events.append({"t": "death", "x": s["x"], "y": s["y"], "owner": owner})
         self.squads = alive_s
+
+        # Central Outpost guard status, capture & gold income
+        op = self.outpost
+        guards_left = any(s["owner"] == 0 for s in self.squads)
+        if op["guards_alive"] and not guards_left:
+            op["guards_alive"] = False
+            if dead_neutral_killer in (1, 2):
+                self._add_res(dead_neutral_killer, "gold", OUTPOST_REWARD_GOLD)
+                self.events.append({"t": "outpost_clear", "x": op["x"], "y": op["y"], "owner": dead_neutral_killer})
+        if not op["guards_alive"]:
+            p1_in = any(s["owner"] == 1 and dist(s["x"], s["y"], op["x"], op["y"]) <= OUTPOST_CAP_RADIUS for s in self.squads)
+            p2_in = any(s["owner"] == 2 and dist(s["x"], s["y"], op["x"], op["y"]) <= OUTPOST_CAP_RADIUS for s in self.squads)
+            if p1_in and p2_in:
+                op["contested"] = True
+            else:
+                op["contested"] = False
+                cap_by = 1 if p1_in else (2 if p2_in else 0)
+                if cap_by in (1, 2) and cap_by != op["owner"]:
+                    if op["cap_owner"] == cap_by:
+                        op["cap_prog"] = min(1.0, op["cap_prog"] + dt / OUTPOST_CAP_TIME)
+                    else:
+                        op["cap_owner"] = cap_by
+                        op["cap_prog"] = dt / OUTPOST_CAP_TIME
+                    if op["cap_prog"] >= 1.0:
+                        op["owner"] = cap_by
+                        op["cap_owner"] = 0
+                        op["cap_prog"] = 0.0
+                        self.events.append({"t": "outpost_cap", "x": op["x"], "y": op["y"], "owner": cap_by})
+                elif cap_by == op["owner"] and op["cap_prog"] > 0.0:
+                    op["cap_prog"] = max(0.0, op["cap_prog"] - dt * 0.25)
+                    if op["cap_prog"] == 0.0:
+                        op["cap_owner"] = 0
+        if op["owner"] in (1, 2):
+            self._add_res(op["owner"], "gold", OUTPOST_GOLD_RATE * dt)
 
         alive_b = []
         for b in self.buildings:
             if b["hp"] > 0:
                 alive_b.append(b)
             else:
-                self.events.append({"t": "boom", "x": b["x"], "y": b["y"], "owner": b["owner"]})
+                owner = b["owner"]
+                other = 2 if owner == 1 else 1
+                self.stats[owner]["buildings_lost"] += 1
+                self.stats[other]["buildings_destroyed"] += 1
+                self.events.append({"t": "boom", "x": b["x"], "y": b["y"], "owner": owner})
         self.buildings = alive_b
 
         # Win condition: destroy enemy Castle
@@ -1607,6 +1768,7 @@ class GameRoom:
         # Each trained soldier spawns as its own individual unit (no merging into squads of 5)
         sx, sy = self._find_spawn_spot(b)
         ns = self._spawn_squad(owner, utype, sx, sy, count=1)
+        self.stats[owner]["recruited"] += 1
         self.events.append({"t": "spawn", "x": ns["x"], "y": ns["y"], "owner": owner})
         rally = b.get("rally")
         if rally:
@@ -1770,6 +1932,14 @@ class GameRoom:
         threats = [s for s in self.squads if s["owner"] == 1 and dist(s["x"], s["y"], castle["x"], castle["y"]) < 9.0]
         if threats and my_s:
             self.order_attack(owner, [s["id"] for s in my_s], threats[0]["id"], "squad")
+        elif sum(self.get_squad_count(s) for s in my_s) >= 10 and self.outpost["owner"] != owner:
+            idle = [s["id"] for s in my_s if not s["path"] and not s["target_squad"] and not s["target_building"]]
+            if idle:
+                guards = [s for s in self.squads if s["owner"] == 0]
+                if guards:
+                    self.order_attack(owner, idle, guards[0]["id"], "squad")
+                else:
+                    self.order_move(owner, idle, self.outpost["x"], self.outpost["y"], attack_move=True)
         elif sum(self.get_squad_count(s) for s in my_s) >= 8 and enemy_c:
             idle = [s["id"] for s in my_s if not s["path"] and not s["target_squad"] and not s["target_building"]]
             if idle:
@@ -1777,6 +1947,8 @@ class GameRoom:
 
     def _vision_sources(self, viewer: int) -> List[Tuple[float, float, float]]:
         sources: List[Tuple[float, float, float]] = []
+        if hasattr(self, "outpost") and self.outpost["owner"] == viewer:
+            sources.append((self.outpost["x"], self.outpost["y"], OUTPOST_VISION))
         for b in self.buildings:
             if b["owner"] == viewer:
                 r = VISION_CASTLE if b["type"] == "castle" else (VISION_TOWER if b["type"] == "tower" else VISION_BUILDING)
@@ -1912,7 +2084,33 @@ class GameRoom:
             "squads": vis_squads,
             "proj": vis_proj,
             "ev": vis_ev,
+            "outpost": {
+                "tx": self.outpost["tx"],
+                "ty": self.outpost["ty"],
+                "x": self.outpost["x"],
+                "y": self.outpost["y"],
+                "o": self.outpost["owner"],
+                "co": self.outpost["cap_owner"],
+                "cp": round(self.outpost["cap_prog"], 2),
+                "ct": 1 if self.outpost["contested"] else 0,
+                "g": 1 if self.outpost["guards_alive"] else 0,
+            },
         }
+        if self.state == "finished":
+            snap["stats"] = {
+                str(p): {
+                    "built": self.stats[p]["built"],
+                    "upgraded": self.stats[p]["upgraded"],
+                    "recruited": self.stats[p]["recruited"],
+                    "units_lost": self.stats[p]["units_lost"],
+                    "units_killed": self.stats[p]["units_killed"],
+                    "buildings_lost": self.stats[p]["buildings_lost"],
+                    "buildings_destroyed": self.stats[p]["buildings_destroyed"],
+                    "res_gathered": int(math.floor(self.stats[p]["res_gathered"])),
+                    "peak_gold": int(math.floor(self.stats[p]["peak_gold"])),
+                }
+                for p in (1, 2)
+            }
         if clear_events:
             self.projectiles = []
             self.events = []
