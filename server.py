@@ -432,6 +432,80 @@ def generate_map(seed: Optional[int] = None) -> List[List[str]]:
     return grid
 
 
+COOP_MAP_W = 56
+COOP_MAP_H = 38
+COOP_P1_CASTLE = (6, 31)
+COOP_P2_CASTLE = (6, 6)
+COOP_BOSS_CASTLE = (49, 18)
+
+
+def generate_coop_map(seed: Optional[int] = None) -> List[List[str]]:
+    """56x38 map for 2 humans (west) vs 1 Boss Bot (east)."""
+    rng = random.Random(seed)
+    w, h = COOP_MAP_W, COOP_MAP_H
+    grid = [["grass" for _ in range(w)] for _ in range(h)]
+    castles = (COOP_P1_CASTLE, COOP_P2_CASTLE, COOP_BOSS_CASTLE)
+
+    def paint_cluster(cx: int, cy: int, kind: str, size: int, mirror_y: bool = False):
+        cells = [(cx, cy)]
+        placed = 0
+        attempts = 0
+        while placed < size and attempts < size * 12:
+            attempts += 1
+            bx, by = rng.choice(cells)
+            nx = bx + rng.choice((-1, 0, 1))
+            ny = by + rng.choice((-1, 0, 1))
+            if not (1 <= nx < w - 1 and 1 <= ny < h - 1):
+                continue
+            bad = False
+            for qx, qy in castles:
+                if abs(nx - qx) <= 2 and abs(ny - qy) <= 2:
+                    bad = True
+                    break
+            if bad or grid[ny][nx] != "grass":
+                continue
+            grid[ny][nx] = kind
+            if mirror_y and 1 <= h - 1 - ny < h - 1:
+                grid[h - 1 - ny][nx] = kind
+            cells.append((nx, ny))
+            placed += 1
+
+    # Symmetric starter clusters for P1 (bottom-left) and P2 (top-left)
+    paint_cluster(3, 27, "forest", 4, mirror_y=True)
+    paint_cluster(11, 34, "forest", 3, mirror_y=True)
+    paint_cluster(2, 34, "stone", 3, mirror_y=True)
+    paint_cluster(12, 28, "iron", 3, mirror_y=True)
+    paint_cluster(7, 35, "fertile", 5, mirror_y=True)
+    paint_cluster(10, 31, "fertile", 4, mirror_y=True)
+
+    # Rich clusters near Boss Bot (east)
+    paint_cluster(45, 13, "forest", 5)
+    paint_cluster(45, 24, "forest", 5)
+    paint_cluster(52, 13, "stone", 4)
+    paint_cluster(52, 24, "stone", 4)
+    paint_cluster(44, 19, "iron", 4)
+    paint_cluster(50, 23, "fertile", 5)
+    paint_cluster(50, 14, "fertile", 5)
+
+    # Contested center clusters
+    for _ in range(8):
+        paint_cluster(rng.randint(15, 42), rng.randint(3, h - 4), "forest", rng.randint(3, 5))
+    for _ in range(6):
+        paint_cluster(rng.randint(16, 42), rng.randint(3, h - 4), "stone", rng.randint(2, 4))
+    for _ in range(5):
+        paint_cluster(rng.randint(18, 41), rng.randint(4, h - 5), "iron", rng.randint(2, 4))
+    for _ in range(6):
+        paint_cluster(rng.randint(16, 42), rng.randint(4, h - 5), "fertile", rng.randint(4, 6))
+
+    # Guarantee Castle clear grass areas
+    for qx, qy in castles:
+        for dx in range(-2, 3):
+            for dy in range(-2, 3):
+                if abs(dx) <= 1 and abs(dy) <= 1 and 0 <= qx + dx < w and 0 <= qy + dy < h:
+                    grid[qy + dy][qx + dx] = "grass"
+    return grid
+
+
 # ---------------------------------------------------------------------------
 # Pure Python Asyncio WebSocket Connection (RFC 6455)
 # ---------------------------------------------------------------------------
@@ -538,9 +612,15 @@ class WebSocketClient:
 # ---------------------------------------------------------------------------
 
 class GameRoom:
-    def __init__(self, code: str, vs_bot: bool = False):
+    def __init__(self, code: str, vs_bot: bool = False, coop: bool = False):
         self.code = code
         self.vs_bot = vs_bot
+        self.coop = coop
+        self.map_w = COOP_MAP_W if coop else MAP_W
+        self.map_h = COOP_MAP_H if coop else MAP_H
+        self.player_ids = (1, 2, 3) if coop else (1, 2)
+        self.teams = {1: 1, 2: 1, 3: 2} if coop else {1: 1, 2: 2}
+        self.bot_owner = 3 if coop else 2
         self.clients: Dict[int, WebSocketClient] = {}
         self.reconnect_tokens: Dict[int, str] = {}
         self.disconnected_at: Dict[int, float] = {}
@@ -554,8 +634,8 @@ class GameRoom:
         self.next_id: int = 1
         self.grid: List[List[str]] = []
         self.deposits: Dict[Tuple[int, int], float] = {}
-        self.low_gold: Dict[int, bool] = {1: False, 2: False}
-        self.low_iron: Dict[int, bool] = {1: False, 2: False}
+        self.low_gold: Dict[int, bool] = {}
+        self.low_iron: Dict[int, bool] = {}
         self.resources: Dict[int, Dict[str, float]] = {}
         self.population: Dict[int, float] = {}
         self.market_prices: Dict[str, float] = {}
@@ -566,16 +646,22 @@ class GameRoom:
         self.created_at = time.time()
         self.reset_world()
 
+    def team_of(self, owner: int) -> int:
+        return self.teams.get(owner, owner)
+
+    def is_enemy(self, a: int, b: int) -> bool:
+        return self.team_of(a) != self.team_of(b)
+
     def reset_world(self):
-        self.grid = generate_map()
+        self.grid = generate_coop_map() if self.coop else generate_map()
         self.deposits = {}
-        for y in range(MAP_H):
-            for x in range(MAP_W):
+        for y in range(self.map_h):
+            for x in range(self.map_w):
                 t = self.grid[y][x]
                 if t in DEPOSIT_INITIAL:
                     self.deposits[(x, y)] = DEPOSIT_INITIAL[t]
-        self.low_gold = {1: False, 2: False}
-        self.low_iron = {1: False, 2: False}
+        self.low_gold = {p: False for p in self.player_ids}
+        self.low_iron = {p: False for p in self.player_ids}
         self.buildings = []
         self.squads = []
         self.projectiles = []
@@ -587,20 +673,39 @@ class GameRoom:
         self.winner = None
         self.reason = ""
         self.market_prices = dict(BASE_MARKET_PRICES)
-        self.resources = {1: dict(STARTING_RESOURCES), 2: dict(STARTING_RESOURCES)}
-        self.population = {1: 20.0, 2: 20.0}
+        self.resources = {p: dict(STARTING_RESOURCES) for p in self.player_ids}
+        self.population = {p: 20.0 for p in self.player_ids}
 
-        # P1 Castle (bottom-left) + initial 3 separate infantry units
-        p1x, p1y = P1_CASTLE
-        self._spawn_building(1, "castle", p1x, p1y, built=True)
-        for ox, oy in ((1.6, -0.7), (2.2, -0.1), (1.7, 0.5)):
-            self._spawn_squad(1, "infantry", p1x + ox, p1y + oy, count=1)
+        if self.coop:
+            # Humans: P1 (bottom-left) & P2 (top-left)
+            for pid, (px, py) in ((1, COOP_P1_CASTLE), (2, COOP_P2_CASTLE)):
+                self._spawn_building(pid, "castle", px, py, built=True)
+                for ox, oy in ((1.6, -0.7), (2.2, -0.1), (1.7, 0.5)):
+                    self._spawn_squad(pid, "infantry", px + ox, py + oy, count=1)
+            # Boss Bot: P3 (east), Castle lvl 2, x1.8 starter resources, stronger garrison
+            bx, by = COOP_BOSS_CASTLE
+            boss_c = self._spawn_building(3, "castle", bx, by, built=True)
+            boss_c["level"] = 2
+            boss_c["max_hp"] = float(BUILDINGS["castle"]["hp"][1])
+            boss_c["hp"] = boss_c["max_hp"]
+            self.population[3] = 28.0
+            for k in ("wood", "stone", "iron", "gold", "food"):
+                self.resources[3][k] = STARTING_RESOURCES[k] * 1.8
+            for ox, oy in ((-1.8, -0.8), (-2.3, -0.2), (-2.3, 0.4), (-1.8, 1.0)):
+                self._spawn_squad(3, "infantry", bx + ox, by + oy, count=1)
+            for ox, oy in ((-1.2, -1.2), (-1.2, 1.2)):
+                self._spawn_squad(3, "archer", bx + ox, by + oy, count=1)
+        else:
+            # Standard 1x1 / vs_bot
+            p1x, p1y = P1_CASTLE
+            self._spawn_building(1, "castle", p1x, p1y, built=True)
+            for ox, oy in ((1.6, -0.7), (2.2, -0.1), (1.7, 0.5)):
+                self._spawn_squad(1, "infantry", p1x + ox, p1y + oy, count=1)
 
-        # P2 Castle (top-right, mirrored)
-        p2x, p2y = MAP_W - 1 - p1x, MAP_H - 1 - p1y
-        self._spawn_building(2, "castle", p2x, p2y, built=True)
-        for ox, oy in ((-1.6, 0.7), (-2.2, 0.1), (-1.7, -0.5)):
-            self._spawn_squad(2, "infantry", p2x + ox, p2y + oy, count=1)
+            p2x, p2y = self.map_w - 1 - p1x, self.map_h - 1 - p1y
+            self._spawn_building(2, "castle", p2x, p2y, built=True)
+            for ox, oy in ((-1.6, 0.7), (-2.2, 0.1), (-1.7, -0.5)):
+                self._spawn_squad(2, "infantry", p2x + ox, p2y + oy, count=1)
 
     def _new_id(self) -> int:
         i = self.next_id
@@ -647,8 +752,8 @@ class GameRoom:
             "id": self._new_id(),
             "owner": owner,
             "type": utype,
-            "x": clamp(x, 0.5, MAP_W - 0.5),
-            "y": clamp(y, 0.5, MAP_H - 0.5),
+            "x": clamp(x, 0.5, self.map_w - 0.5),
+            "y": clamp(y, 0.5, self.map_h - 0.5),
             "hp": float(hp),
             "max_hp": float(max_hp),
             "path": [],
@@ -759,7 +864,8 @@ class GameRoom:
 
     def get_tower_limit(self, owner: int) -> int:
         lv = self.get_castle_level(owner)
-        return BUILDINGS["castle"]["tower_limit"][lv - 1]
+        base = BUILDINGS["castle"]["tower_limit"][lv - 1]
+        return base + (2 if (self.coop and owner == self.bot_owner) else 0)
 
     def get_tower_count(self, owner: int) -> int:
         return sum(1 for b in self.buildings if b["owner"] == owner and b["type"] == "tower")
@@ -802,7 +908,7 @@ class GameRoom:
         return any(b["tx"] == tx and b["ty"] == ty for b in self.buildings)
 
     def _is_walk_blocked(self, tx: int, ty: int) -> bool:
-        if tx < 0 or ty < 0 or tx >= MAP_W or ty >= MAP_H:
+        if tx < 0 or ty < 0 or tx >= self.map_w or ty >= self.map_h:
             return True
         for b in self.buildings:
             if b["tx"] == tx and b["ty"] == ty:
@@ -814,7 +920,7 @@ class GameRoom:
     def can_build(self, owner: int, kind: str, tx: int, ty: int) -> Tuple[bool, str]:
         if kind not in BUILDINGS or kind == "castle":
             return False, "Нельзя построить это здание"
-        if tx < 0 or ty < 0 or tx >= MAP_W or ty >= MAP_H:
+        if tx < 0 or ty < 0 or tx >= self.map_w or ty >= self.map_h:
             return False, "Вне карты"
         if self._is_tile_occupied(tx, ty):
             return False, "Клетка занята"
@@ -1051,8 +1157,8 @@ class GameRoom:
     # ------------------------------------------------------------------
 
     def find_path(self, sx: float, sy: float, gx: float, gy: float) -> List[Tuple[float, float]]:
-        start = (int(clamp(sx, 0, MAP_W - 1)), int(clamp(sy, 0, MAP_H - 1)))
-        goal = (int(clamp(gx, 0, MAP_W - 1)), int(clamp(gy, 0, MAP_H - 1)))
+        start = (int(clamp(sx, 0, self.map_w - 1)), int(clamp(sy, 0, self.map_h - 1)))
+        goal = (int(clamp(gx, 0, self.map_w - 1)), int(clamp(gy, 0, self.map_h - 1)))
         if start == goal:
             return [(gx, gy)]
 
@@ -1142,8 +1248,8 @@ class GameRoom:
         return False, "Неизвестный режим"
 
     def order_move(self, owner: int, squad_ids: List[int], x: float, y: float, attack_move: bool = False):
-        x = clamp(x, 0.5, MAP_W - 0.5)
-        y = clamp(y, 0.5, MAP_H - 0.5)
+        x = clamp(x, 0.5, self.map_w - 0.5)
+        y = clamp(y, 0.5, self.map_h - 0.5)
         sel = [s for s in self.squads if s["owner"] == owner and s["id"] in squad_ids]
         n = len(sel)
         if not n:
@@ -1182,8 +1288,8 @@ class GameRoom:
                 sub_cols = min(cols, len(row) - sub_r * cols)
                 lat = (sub_c - (sub_cols - 1) / 2.0) * spacing
                 d_extra = -sub_r * spacing * 0.9
-                tx = clamp(x + fx * (depth + d_extra) + rx * lat, 0.5, MAP_W - 0.5)
-                ty = clamp(y + fy * (depth + d_extra) + ry * lat, 0.5, MAP_H - 0.5)
+                tx = clamp(x + fx * (depth + d_extra) + rx * lat, 0.5, self.map_w - 0.5)
+                ty = clamp(y + fy * (depth + d_extra) + ry * lat, 0.5, self.map_h - 0.5)
                 s["target_squad"] = None
                 s["target_building"] = None
                 use_am = attack_move or (s.get("stance") == "attack_move")
@@ -1266,7 +1372,7 @@ class GameRoom:
         elif t == "set_rally":
             bld = next((x for x in self.buildings if x["id"] == _int(msg.get("building_id")) and x["owner"] == owner and x["type"] in ("barracks", "workshop")), None)
             if bld:
-                bld["rally"] = [clamp(_float(msg.get("x")), 0.5, MAP_W - 0.5), clamp(_float(msg.get("y")), 0.5, MAP_H - 0.5)]
+                bld["rally"] = [clamp(_float(msg.get("x")), 0.5, self.map_w - 0.5), clamp(_float(msg.get("y")), 0.5, self.map_h - 0.5)]
         elif t == "toggle_gate":
             bld = next((x for x in self.buildings if x["id"] == _int(msg.get("building_id")) and x["owner"] == owner and x["type"] == "gate" and x["built"]), None)
             if bld:
@@ -1301,14 +1407,14 @@ class GameRoom:
             self.econ_timer -= ECON_INTERVAL
             self._apply_economy()
 
-        if self.vs_bot:
+        if self.vs_bot or self.coop:
             self.bot_timer -= dt
             if self.bot_timer <= 0:
-                self.bot_timer = 2.0
+                self.bot_timer = 1.6 if self.coop else 2.0
                 self._step_bot()
 
         # Precompute combat bonuses per player
-        bonuses = {1: self.get_army_bonuses(1), 2: self.get_army_bonuses(2)}
+        bonuses = {p: self.get_army_bonuses(p) for p in self.player_ids}
 
         # Buildings: construction, training, defense fire
         for b in self.buildings:
@@ -1347,7 +1453,7 @@ class GameRoom:
                 nearest = None
                 nd = rng
                 for s in self.squads:
-                    if s["owner"] != b["owner"] and s["hp"] > 0:
+                    if self.is_enemy(s["owner"], b["owner"]) and s["hp"] > 0:
                         d = dist(b["x"], b["y"], s["x"], s["y"])
                         if d <= nd:
                             nd = d
@@ -1396,7 +1502,7 @@ class GameRoom:
                     best_ally = None
                     best_d = spec["range"]
                     for a in self.squads:
-                        if a["owner"] == s["owner"] and a["type"] in ("infantry", "archer") and 0 < a["hp"] < a["max_hp"] - 0.1:
+                        if self.team_of(a["owner"]) == self.team_of(s["owner"]) and a["type"] in ("infantry", "archer") and 0 < a["hp"] < a["max_hp"] - 0.1:
                             d = dist(s["x"], s["y"], a["x"], a["y"])
                             if d <= best_d:
                                 best_d = d
@@ -1414,7 +1520,7 @@ class GameRoom:
                     best_cat = None
                     best_cd = spec["range"]
                     for a in self.squads:
-                        if a["owner"] == s["owner"] and a["type"] == "catapult" and 0 < a["hp"] < a["max_hp"] - 0.1:
+                        if self.team_of(a["owner"]) == self.team_of(s["owner"]) and a["type"] == "catapult" and 0 < a["hp"] < a["max_hp"] - 0.1:
                             d = dist(s["x"], s["y"], a["x"], a["y"])
                             if d <= best_cd:
                                 best_cd = d
@@ -1431,7 +1537,7 @@ class GameRoom:
                         best_bld = None
                         best_bd = spec["range"] + 0.4
                         for ob in self.buildings:
-                            if ob["owner"] == s["owner"] and ob["built"] and 0 < ob["hp"] < ob["max_hp"] - 0.5:
+                            if self.team_of(ob["owner"]) == self.team_of(s["owner"]) and ob["built"] and 0 < ob["hp"] < ob["max_hp"] - 0.5:
                                 d = dist(s["x"], s["y"], ob["x"], ob["y"])
                                 if d <= best_bd:
                                     best_bd = d
@@ -1460,7 +1566,7 @@ class GameRoom:
             if can_scan:
                 best_d = spec["range"] if is_hold else spec["aggro_range"]
                 for o in self.squads:
-                    if o["owner"] != s["owner"] and o["hp"] > 0:
+                    if self.is_enemy(o["owner"], s["owner"]) and o["hp"] > 0:
                         d = dist(s["x"], s["y"], o["x"], o["y"])
                         if d < best_d:
                             best_d = d
@@ -1468,7 +1574,7 @@ class GameRoom:
                 if not tgt_s and spec.get("building_mult", 0.0) > 0.0:
                     best_bd = (spec["range"] + 0.55) if is_hold else spec["aggro_range"]
                     for ob in self.buildings:
-                        if ob["owner"] != s["owner"] and ob["hp"] > 0:
+                        if self.is_enemy(ob["owner"], s["owner"]) and ob["hp"] > 0:
                             d = dist(s["x"], s["y"], ob["x"], ob["y"])
                             if d < best_bd:
                                 best_bd = d
@@ -1566,8 +1672,8 @@ class GameRoom:
                     sx += (odx / od) * push
                     sy += (ody / od) * push
 
-            nx = clamp(s["x"] + (vx + sx) * dt, 0.35, MAP_W - 0.35)
-            ny = clamp(s["y"] + (vy + sy) * dt, 0.35, MAP_H - 0.35)
+            nx = clamp(s["x"] + (vx + sx) * dt, 0.35, self.map_w - 0.35)
+            ny = clamp(s["y"] + (vy + sy) * dt, 0.35, self.map_h - 0.35)
             if not self._is_walk_blocked(int(nx), int(s["y"])):
                 s["x"] = nx
             if not self._is_walk_blocked(int(s["x"]), int(ny)):
@@ -1590,17 +1696,29 @@ class GameRoom:
                 self.events.append({"t": "boom", "x": b["x"], "y": b["y"], "owner": b["owner"]})
         self.buildings = alive_b
 
-        # Win condition: destroy enemy Castle
-        p1_c = any(b["owner"] == 1 and b["type"] == "castle" for b in self.buildings)
-        p2_c = any(b["owner"] == 2 and b["type"] == "castle" for b in self.buildings)
-        if not p1_c:
-            self.state = "finished"
-            self.winner = 2
-            self.reason = "Ваш Замок разрушен"
-        elif not p2_c:
-            self.state = "finished"
-            self.winner = 1
-            self.reason = "Замок противника разрушен"
+        # Win condition: destroy enemy Castle(s)
+        if self.coop:
+            human_alive = any(b["owner"] in (1, 2) and b["type"] == "castle" for b in self.buildings)
+            boss_alive = any(b["owner"] == 3 and b["type"] == "castle" for b in self.buildings)
+            if not human_alive:
+                self.state = "finished"
+                self.winner = 3
+                self.reason = "Оба ваших Замка разрушены"
+            elif not boss_alive:
+                self.state = "finished"
+                self.winner = 1  # Team 1 wins (checked by team on client)
+                self.reason = "Замок Босса-бота разрушен!"
+        else:
+            p1_c = any(b["owner"] == 1 and b["type"] == "castle" for b in self.buildings)
+            p2_c = any(b["owner"] == 2 and b["type"] == "castle" for b in self.buildings)
+            if not p1_c:
+                self.state = "finished"
+                self.winner = 2
+                self.reason = "Ваш Замок разрушен"
+            elif not p2_c:
+                self.state = "finished"
+                self.winner = 1
+                self.reason = "Замок противника разрушен"
 
     def _add_trained_unit(self, b: dict, utype: str):
         owner = b["owner"]
@@ -1613,7 +1731,7 @@ class GameRoom:
             self.order_move(owner, [ns["id"]], rally[0], rally[1], attack_move=False)
 
     def _find_spawn_spot(self, b: dict) -> Tuple[float, float]:
-        cx, cy = MAP_W / 2.0, MAP_H / 2.0
+        cx, cy = self.map_w / 2.0, self.map_h / 2.0
         dirs = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)]
         dirs.sort(key=lambda d: dist(b["x"] + d[0], b["y"] + d[1], cx, cy))
         for dx, dy in dirs:
@@ -1623,9 +1741,9 @@ class GameRoom:
         return (b["x"], b["y"] + 0.9)
 
     def _apply_economy(self):
-        for owner in (1, 2):
-            # Fixed taxes scaled by population (no passive wood/stone trickle without buildings)
-            self.resources[owner]["gold"] += self.population[owner] * TAX_PER_CITIZEN
+        for owner in self.player_ids:
+            tax_mult = 1.7 if (self.coop and owner == self.bot_owner) else 1.0
+            self.resources[owner]["gold"] += self.population[owner] * TAX_PER_CITIZEN * tax_mult
             # Food consumption (gates population growth ONLY — never drops pop)
             food_need = self.population[owner] * FOOD_PER_CITIZEN
             r = self.resources[owner]
@@ -1642,13 +1760,14 @@ class GameRoom:
                 continue
             spec = BUILDINGS[b["type"]]
             lv = b["level"] - 1
+            econ_mult = 1.7 if (self.coop and b["owner"] == self.bot_owner) else 1.0
             if b["type"] == "market":
-                self.resources[b["owner"]]["gold"] += spec["gold_rate"][lv]
+                self.resources[b["owner"]]["gold"] += spec["gold_rate"][lv] * econ_mult
                 continue
             if "prod_res" not in spec:
                 continue
             res = spec["prod_res"]
-            base_rate = spec["prod_rate"][lv]
+            base_rate = spec["prod_rate"][lv] * econ_mult
             rate = base_rate
             if b["type"] == "farm" and self.grid[b["ty"]][b["tx"]] == "fertile":
                 rate *= 1.5
@@ -1683,7 +1802,7 @@ class GameRoom:
                 self._add_res(b["owner"], res, rate)
 
         # Armory & Blacksmith iron upkeep (if iron hits 0, bonuses are halved)
-        for owner in (1, 2):
+        for owner in self.player_ids:
             need_iron = 0.0
             for b in self.buildings:
                 if b["owner"] == owner and b["built"] and b["type"] in ("armory", "blacksmith"):
@@ -1699,7 +1818,7 @@ class GameRoom:
                 self.low_iron[owner] = False
 
         # Army upkeep (no unit death spiral — low gold halves combat bonuses)
-        for owner in (1, 2):
+        for owner in self.player_ids:
             ug, uw = self.get_army_upkeep(owner)
             r = self.resources[owner]
             if r["gold"] >= ug:
@@ -1720,11 +1839,12 @@ class GameRoom:
     # ------------------------------------------------------------------
 
     def _step_bot(self):
-        owner = 2
+        owner = self.bot_owner
         castle = next((b for b in self.buildings if b["owner"] == owner and b["type"] == "castle"), None)
         if not castle:
             return
-        enemy_c = next((b for b in self.buildings if b["owner"] == 1 and b["type"] == "castle"), None)
+        enemy_castles = [b for b in self.buildings if self.is_enemy(b["owner"], owner) and b["type"] == "castle"]
+        enemy_c = min(enemy_castles, key=lambda ec: dist(ec["x"], ec["y"], castle["x"], castle["y"])) if enemy_castles else None
         my_b = [b for b in self.buildings if b["owner"] == owner]
         counts = {}
         for b in my_b:
@@ -1732,8 +1852,9 @@ class GameRoom:
 
         def find_spot(kind: str, prefer_fertile: bool = False) -> Optional[Tuple[int, int]]:
             cands = []
-            for ty in range(max(0, castle["ty"] - 6), min(MAP_H, castle["ty"] + 7)):
-                for tx in range(max(0, castle["tx"] - 6), min(MAP_W, castle["tx"] + 7)):
+            rad = 7 if self.coop else 6
+            for ty in range(max(0, castle["ty"] - rad), min(self.map_h, castle["ty"] + rad + 1)):
+                for tx in range(max(0, castle["tx"] - rad), min(self.map_w, castle["tx"] + rad + 1)):
                     ok, _ = self.can_build(owner, kind, tx, ty)
                     if not ok:
                         continue
@@ -1746,43 +1867,80 @@ class GameRoom:
             cands.sort()
             return (cands[0][1], cands[0][2])
 
-        for kind, target_n in [
-            ("lumber", 2), ("quarry", 1), ("farm", 2), ("iron_mine", 1),
-            ("house", 2), ("barracks", 1), ("armory", 1), ("blacksmith", 1),
-            ("warehouse", 1), ("workshop", 1), ("tower", 2),
-        ]:
+        build_plan = (
+            [
+                ("lumber", 3), ("quarry", 2), ("farm", 3), ("iron_mine", 2),
+                ("house", 4), ("warehouse", 2), ("market", 1),
+                ("barracks", 2), ("armory", 2), ("blacksmith", 2),
+                ("workshop", 1), ("tower", 4),
+            ]
+            if self.coop
+            else [
+                ("lumber", 2), ("quarry", 1), ("farm", 2), ("iron_mine", 1),
+                ("house", 2), ("barracks", 1), ("armory", 1), ("blacksmith", 1),
+                ("warehouse", 1), ("workshop", 1), ("tower", 2),
+            ]
+        )
+
+        placed = False
+        for kind, target_n in build_plan:
             if counts.get(kind, 0) < target_n:
                 spot = find_spot(kind, prefer_fertile=(kind == "farm"))
                 if spot:
-                    self.place_building(owner, kind, spot[0], spot[1])
-                    break
+                    ok, _ = self.place_building(owner, kind, spot[0], spot[1])
+                    if ok:
+                        placed = True
+                        break
 
+        # Boss bot also upgrades economy, houses, barracks, workshop, towers & castle
+        if self.coop and not placed:
+            up_order = ("lumber", "quarry", "iron_mine", "farm", "house", "barracks", "workshop", "armory", "blacksmith", "tower", "castle")
+            for utype in up_order:
+                cands = [b for b in my_b if b["type"] == utype and b["built"] and b["level"] < len(BUILDINGS[utype]["hp"])]
+                cands.sort(key=lambda b: b["level"])
+                if cands:
+                    ok, _ = self.upgrade_building(owner, cands[0]["id"])
+                    if ok:
+                        break
+
+        my_s = [s for s in self.squads if s["owner"] == owner]
         for b in my_b:
-            if b["type"] == "barracks" and b["built"] and len(b["queue"]) < 3:
-                ut = "archer" if random.random() < 0.4 else "infantry"
-                self.recruit_units(owner, b["id"], ut, 2)
-            elif b["type"] == "workshop" and b["built"] and len(b["queue"]) < 1:
-                if sum(1 for s in self.squads if s["owner"] == owner and s["type"] == "catapult") < 2:
+            if b["type"] == "barracks" and b["built"] and len(b["queue"]) < (4 if self.coop else 3):
+                roll = random.random()
+                if self.coop and roll < 0.14 and sum(1 for s in my_s if s["type"] == "healer") < 3:
+                    ut = "healer"
+                elif roll < 0.42:
+                    ut = "archer"
+                else:
+                    ut = "infantry"
+                self.recruit_units(owner, b["id"], ut, 2 if self.coop else 1)
+            elif b["type"] == "workshop" and b["built"] and len(b["queue"]) < (2 if self.coop else 1):
+                max_cats = 4 if self.coop else 2
+                if self.coop and sum(1 for s in my_s if s["type"] == "engineer") < 2 and random.random() < 0.35:
+                    self.recruit_units(owner, b["id"], "engineer", 1)
+                elif sum(1 for s in my_s if s["type"] == "catapult") < max_cats:
                     self.recruit_units(owner, b["id"], "catapult", 1)
 
-        # Attack if army gets strong enough
-        my_s = [s for s in self.squads if s["owner"] == owner]
-        threats = [s for s in self.squads if s["owner"] == 1 and dist(s["x"], s["y"], castle["x"], castle["y"]) < 9.0]
+        # Defend base or launch wave
+        threats = [s for s in self.squads if self.is_enemy(s["owner"], owner) and dist(s["x"], s["y"], castle["x"], castle["y"]) < 10.5]
         if threats and my_s:
-            self.order_attack(owner, [s["id"] for s in my_s], threats[0]["id"], "squad")
-        elif sum(self.get_squad_count(s) for s in my_s) >= 8 and enemy_c:
+            fighters = [s["id"] for s in my_s if s["type"] not in ("healer", "engineer")]
+            if fighters:
+                self.order_attack(owner, fighters, threats[0]["id"], "squad")
+        elif enemy_c and len(my_s) >= (12 if self.coop else 8):
             idle = [s["id"] for s in my_s if not s["path"] and not s["target_squad"] and not s["target_building"]]
             if idle:
-                self.order_attack(owner, idle, enemy_c["id"], "building")
+                self.order_move(owner, idle, enemy_c["x"], enemy_c["y"], attack_move=True)
 
     def _vision_sources(self, viewer: int) -> List[Tuple[float, float, float]]:
         sources: List[Tuple[float, float, float]] = []
+        vteam = self.team_of(viewer)
         for b in self.buildings:
-            if b["owner"] == viewer:
+            if self.team_of(b["owner"]) == vteam:
                 r = VISION_CASTLE if b["type"] == "castle" else (VISION_TOWER if b["type"] == "tower" else VISION_BUILDING)
                 sources.append((b["x"], b["y"], r))
         for s in self.squads:
-            if s["owner"] == viewer:
+            if self.team_of(s["owner"]) == vteam:
                 r = (
                     VISION_CATAPULT if s["type"] == "catapult" else
                     VISION_ARCHER if s["type"] == "archer" else
@@ -1800,8 +1958,8 @@ class GameRoom:
         return False
 
     def build_snapshot(self, viewer: Optional[int] = None, clear_events: bool = True) -> dict:
-        players = (viewer,) if viewer in (1, 2) else (1, 2)
-        sources = self._vision_sources(viewer) if viewer in (1, 2) else None
+        players = (viewer,) if viewer in self.player_ids else self.player_ids
+        sources = self._vision_sources(viewer) if viewer in self.player_ids else None
         bonuses_map = {}
         for p in players:
             bp = self.get_army_bonuses(p)
@@ -1809,7 +1967,7 @@ class GameRoom:
 
         vis_buildings = []
         for b in self.buildings:
-            if viewer in (1, 2) and b["owner"] != viewer and not self._is_visible_to(sources, b["x"], b["y"]):
+            if viewer in self.player_ids and self.is_enemy(b["owner"], viewer) and not self._is_visible_to(sources, b["x"], b["y"]):
                 continue
             is_dep = 0
             res_left = None
@@ -1843,7 +2001,7 @@ class GameRoom:
 
         vis_squads = []
         for s in self.squads:
-            if viewer in (1, 2) and s["owner"] != viewer and not self._is_visible_to(sources, s["x"], s["y"]):
+            if viewer in self.player_ids and self.is_enemy(s["owner"], viewer) and not self._is_visible_to(sources, s["x"], s["y"]):
                 continue
             vis_squads.append({
                 "id": s["id"],
@@ -1874,6 +2032,8 @@ class GameRoom:
             "room": self.code,
             "status": self.state,
             "vs_bot": self.vs_bot,
+            "coop": self.coop,
+            "teams": {str(k): v for k, v in self.teams.items()},
             "elapsed": round(self.elapsed, 1),
             "winner": self.winner,
             "reason": self.reason,
@@ -2013,10 +2173,13 @@ async def handle_ws(client: WebSocketClient):
 
             if mtype == "create_room":
                 vs_bot = bool(msg.get("vs_bot", False))
+                coop = bool(msg.get("coop", False))
+                if coop:
+                    vs_bot = False
                 code = generate_room_code()
                 while code in rooms:
                     code = generate_room_code()
-                room = GameRoom(code, vs_bot=vs_bot)
+                room = GameRoom(code, vs_bot=vs_bot, coop=coop)
                 room.clients[1] = client
                 tok = hashlib.sha256(f"{code}:1:{time.time()}:{random.random()}".encode()).hexdigest()[:16]
                 room.reconnect_tokens[1] = tok
@@ -2031,8 +2194,10 @@ async def handle_ws(client: WebSocketClient):
                     "player_id": 1,
                     "token": tok,
                     "vs_bot": vs_bot,
-                    "map_w": MAP_W,
-                    "map_h": MAP_H,
+                    "coop": coop,
+                    "team": room.team_of(1),
+                    "map_w": room.map_w,
+                    "map_h": room.map_h,
                     "grid": room.grid,
                     "buildings_meta": BUILDINGS,
                     "units_meta": UNIT_SPECS,
@@ -2093,8 +2258,10 @@ async def handle_ws(client: WebSocketClient):
                     "player_id": pid,
                     "token": tok,
                     "vs_bot": False,
-                    "map_w": MAP_W,
-                    "map_h": MAP_H,
+                    "coop": room.coop,
+                    "team": room.team_of(pid),
+                    "map_w": room.map_w,
+                    "map_h": room.map_h,
                     "grid": room.grid,
                     "buildings_meta": BUILDINGS,
                     "units_meta": UNIT_SPECS,
