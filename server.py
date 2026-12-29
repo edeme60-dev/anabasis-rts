@@ -63,7 +63,7 @@ BASE_MARKET_PRICES = {
     "wood": 2.4,
     "stone": 3.8,
     "iron": 6.0,
-    "food": 2.2,
+    "food": 0.8,
 }
 MARKET_SPREAD = 0.18  # buy = mid*(1+spread), sell = mid*(1-spread)
 MARKET_LOT = 10
@@ -135,7 +135,7 @@ BUILDINGS = {
             {"wood": 65, "stone": 45, "iron": 12, "gold": 25},
         ],
         "prod_res": "food",
-        "prod_rate": [1.4, 2.3, 3.5],  # per sec; +50% on fertile terrain
+        "prod_rate": [1.0, 1.6, 2.4],  # per sec; +50% on fertile terrain
         "allow_terrain": ["grass", "fertile"],
     },
     "lumber": {
@@ -624,6 +624,7 @@ class GameRoom:
         self.winner = None
         self.reason = ""
         self.market_prices = dict(BASE_MARKET_PRICES)
+        self.market_heat = {k: 0.0 for k in TRADABLE_KEYS}
         self.resources = {1: dict(STARTING_RESOURCES), 2: dict(STARTING_RESOURCES)}
         self.population = {1: 20.0, 2: 20.0}
         self.stats = {
@@ -922,7 +923,9 @@ class GameRoom:
                 return False, f"Лимит башен ({self.get_tower_limit(owner)}) — улучшите Замок"
 
         near_friendly = any(
-            b["owner"] == owner and dist(b["x"], b["y"], tx + 0.5, ty + 0.5) <= BUILD_RADIUS
+            b["owner"] == owner
+            and b["type"] not in ("wall", "gate")
+            and dist(b["x"], b["y"], tx + 0.5, ty + 0.5) <= BUILD_RADIUS
             for b in self.buildings
         )
         near_outpost = (
@@ -1111,7 +1114,7 @@ class GameRoom:
             return False, "Постройте Рынок"
         if res not in TRADABLE_KEYS:
             return False, "Этот ресурс не торгуется"
-        lot = max(1, min(50, int(lot)))
+        lot = max(1, min(100, int(lot)))
         mid = self.market_prices[res]
         spread = self.get_market_spread(owner)
         if action == "buy":
@@ -1123,18 +1126,24 @@ class GameRoom:
                 return False, "Склад полон — постройте Склад"
             self.resources[owner]["gold"] -= price
             self._add_res(owner, res, lot)
-            # Dynamic demand raises price slightly
+            # Dynamic demand raises price slightly & cools sell glut
             base = BASE_MARKET_PRICES[res]
-            self.market_prices[res] = clamp(mid * (1.0 + 0.03 * (lot / 10.0)), base * 0.45, base * 2.4)
+            self.market_prices[res] = clamp(mid * (1.0 + 0.03 * (lot / 10.0)), base * 0.30, base * 2.4)
+            self.market_heat[res] = max(0.0, self.market_heat.get(res, 0.0) - (lot / 100.0) * 0.15)
             return True, ""
         elif action == "sell":
             if self.resources[owner][res] < lot:
                 return False, f"Недостаточно ресурса ({lot})"
-            payout = max(1, int(math.floor(mid * (1.0 - spread) * lot)))
+            heat = self.market_heat.get(res, 0.0)
+            glut = clamp(1.0 - heat * 0.45, 0.55, 1.0)
+            payout = int(math.floor(mid * (1.0 - spread) * glut * lot))
             self.resources[owner][res] -= lot
             self.resources[owner]["gold"] += payout
             base = BASE_MARKET_PRICES[res]
-            self.market_prices[res] = clamp(mid * (1.0 - 0.03 * (lot / 10.0)), base * 0.45, base * 2.4)
+            drop = 0.08 if res == "food" else 0.045
+            self.market_prices[res] = clamp(mid * (1.0 - drop * (lot / 10.0)), base * 0.30, base * 2.4)
+            heat_gain = 0.45 if res == "food" else 0.28
+            self.market_heat[res] = clamp(heat + (lot / 100.0) * heat_gain, 0.0, 1.0)
             return True, ""
         return False, "Неверная операция"
 
@@ -1401,6 +1410,11 @@ class GameRoom:
 
         # Precompute combat bonuses per player (0 = neutral monsters)
         bonuses = {0: (0.0, 0.0), 1: self.get_army_bonuses(1), 2: self.get_army_bonuses(2)}
+
+        # Slowly cool market sell-glut heat over time
+        for rk in TRADABLE_KEYS:
+            if self.market_heat.get(rk, 0.0) > 0.0:
+                self.market_heat[rk] = max(0.0, self.market_heat[rk] - 0.025 * dt)
 
         # Buildings: construction, training, defense fire
         for b in self.buildings:
@@ -2080,6 +2094,7 @@ class GameRoom:
                 str(p): bool(self.low_iron.get(p, False)) for p in players
             },
             "market": {k: round(v, 2) for k, v in self.market_prices.items()},
+            "market_heat": {k: round(v, 2) for k, v in self.market_heat.items()},
             "buildings": vis_buildings,
             "squads": vis_squads,
             "proj": vis_proj,
