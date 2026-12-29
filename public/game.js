@@ -24,6 +24,7 @@
     shadowStrong: "rgba(58, 46, 32, 0.22)",
     p1: { main: "#c96a4b", light: "#e5967b", soft: "rgba(201, 106, 75, 0.22)", dark: "#964930" },
     p2: { main: "#4e7a74", light: "#79a8a1", soft: "rgba(78, 122, 116, 0.22)", dark: "#345550" },
+    p3: { main: "#6d7f91", light: "#96a8ba", soft: "rgba(109, 127, 145, 0.22)", dark: "#495866" },
     hpBg: "rgba(47, 42, 36, 0.25)",
   };
 
@@ -150,6 +151,7 @@
 
   const lobbyOverlay = document.getElementById("lobbyOverlay");
   const createRoomBtn = document.getElementById("createRoomBtn");
+  const createCoopBtn = document.getElementById("createCoopBtn");
   const playBotBtn = document.getElementById("playBotBtn");
   const joinRoomBtn = document.getElementById("joinRoomBtn");
   const roomCodeInput = document.getElementById("roomCodeInput");
@@ -167,8 +169,10 @@
   // -------------------------------------------------------------------------
   let ws = null;
   let playerId = 1;
+  let myTeam = 1;
   let roomCode = "";
   let vsBot = false;
+  let coopMode = false;
   let mapW = 48;
   let mapH = 32;
   let grid = [];
@@ -303,7 +307,17 @@
   }
 
   function teamColors(owner) {
-    return owner === 1 ? COLORS.p1 : COLORS.p2;
+    return owner === 1 ? COLORS.p1 : (owner === 3 ? COLORS.p3 : COLORS.p2);
+  }
+
+  function isAlly(owner) {
+    if (owner === playerId) return true;
+    if (coopMode && (owner === 1 || owner === 2) && (playerId === 1 || playerId === 2)) return true;
+    return false;
+  }
+
+  function isEnemy(owner) {
+    return !isAlly(owner);
   }
 
   function formatCost(cost) {
@@ -436,6 +450,8 @@
       playerId = msg.player_id;
       roomCode = msg.room;
       vsBot = msg.vs_bot;
+      coopMode = !!msg.coop;
+      myTeam = msg.team || (coopMode ? (playerId === 3 ? 2 : 1) : playerId);
       mapW = msg.map_w;
       mapH = msg.map_h;
       grid = msg.grid;
@@ -454,8 +470,13 @@
       }
 
       // Focus camera on player's Castle
-      camX = playerId === 1 ? 8 : mapW - 8;
-      camY = playerId === 1 ? mapH - 8 : 8;
+      if (coopMode) {
+        camX = 8;
+        camY = playerId === 1 ? mapH - 7 : 7;
+      } else {
+        camX = playerId === 1 ? 8 : mapW - 8;
+        camY = playerId === 1 ? mapH - 8 : 8;
+      }
       tileSize = 42;
       clampCamera();
 
@@ -479,7 +500,7 @@
       sidePanels?.classList.remove("hidden");
 
       playerSwatch.style.background = teamColors(playerId).main;
-      roomBadge.textContent = vsBot ? "Бот" : roomCode;
+      roomBadge.textContent = coopMode ? `Кооп · ${roomCode}` : (vsBot ? "Бот" : roomCode);
       waitCode.textContent = roomCode;
       renderBuildButtons(true);
       return;
@@ -536,10 +557,12 @@
       }
 
       if (msg.status === "finished" && lastStatus !== "finished") {
-        const won = msg.winner === playerId;
+        const won = coopMode ? (msg.winner === 1 || msg.winner === 2) : (msg.winner === playerId);
         endBadge.textContent = won ? "Победа" : "Поражение";
         endBadge.classList.toggle("win", won);
-        endTitle.textContent = won ? "Замок противника пал" : "Ваш Замок разрушен";
+        endTitle.textContent = coopMode
+          ? (won ? "Босс-бот повержен!" : "Оба Замка пали")
+          : (won ? "Замок противника пал" : "Ваш Замок разрушен");
         endReason.textContent = msg.reason || "";
         endOverlay.classList.remove("hidden");
         if (won) sfx.win();
@@ -706,12 +729,12 @@
       }
     };
     for (const b of gameState.buildings) {
-      if (b.o !== playerId) continue;
+      if (!isAlly(b.o)) continue;
       const r = b.t === "castle" ? visionMeta.castle : (b.t === "tower" ? visionMeta.tower : visionMeta.building);
       mark(b.tx + 0.5, b.ty + 0.5, r);
     }
     for (const s of gameState.squads) {
-      if (s.o !== playerId) continue;
+      if (!isAlly(s.o)) continue;
       const r = s.t === "catapult" ? (visionMeta.catapult || 7.6)
         : s.t === "archer" ? visionMeta.archer
         : s.t === "healer" ? (visionMeta.healer || 5.5)
@@ -1419,8 +1442,9 @@
       renderMarket();
     });
   });
-  createRoomBtn.addEventListener("click", () => { sfx.click(); ensureSocket(() => send({ type: "create_room", vs_bot: false })); });
-  playBotBtn.addEventListener("click", () => { sfx.click(); ensureSocket(() => send({ type: "create_room", vs_bot: true })); });
+  createRoomBtn.addEventListener("click", () => { sfx.click(); ensureSocket(() => send({ type: "create_room", vs_bot: false, coop: false })); });
+  createCoopBtn?.addEventListener("click", () => { sfx.click(); ensureSocket(() => send({ type: "create_room", vs_bot: false, coop: true })); });
+  playBotBtn.addEventListener("click", () => { sfx.click(); ensureSocket(() => send({ type: "create_room", vs_bot: true, coop: false })); });
   joinRoomBtn.addEventListener("click", () => {
     const code = roomCodeInput.value.trim().toUpperCase();
     if (code.length < 4) {
@@ -1544,7 +1568,7 @@
       let hitS = null;
       let bestD = 0.75;
       for (const s of gameState.squads) {
-        if (s.o !== playerId) {
+        if (isEnemy(s.o)) {
           const d = Math.hypot(s.x - w.x, s.y - w.y);
           if (d < bestD) { bestD = d; hitS = s; }
         }
@@ -1559,7 +1583,7 @@
       // Enemy building?
       const tx = Math.floor(w.x);
       const ty = Math.floor(w.y);
-      const hitB = gameState.buildings.find((b) => b.o !== playerId && b.tx === tx && b.ty === ty);
+      const hitB = gameState.buildings.find((b) => isEnemy(b.o) && b.tx === tx && b.ty === ty);
       if (hitB) {
         send({ type: "attack", squad_ids: Array.from(selectedSquadIds), target_id: hitB.id, target_kind: "building" });
         ripples.push({ x: hitB.tx + 0.5, y: hitB.ty + 0.5, life: 0, maxLife: 0.5, color: "#c94b4b" });
@@ -3442,7 +3466,7 @@
     if (b) {
       const spec = buildingsMeta[b.t];
       if (spec) {
-        const ownerTag = b.o === playerId ? "своё" : "враг";
+        const ownerTag = b.o === playerId ? "своё" : (isAlly(b.o) ? "союзник" : "враг");
         html = `<div class="tt-title">${spec.name} · ур.${b.lv} <span class="tt-sub">(${ownerTag})</span></div>`;
         html += `<div class="tt-sub">HP: ${b.hp}/${b.mhp}${!b.ok ? ` · стройка ${Math.round(b.bp * 100)}%` : ""}</div>`;
         if (b.ok && b.t === "armory") {
