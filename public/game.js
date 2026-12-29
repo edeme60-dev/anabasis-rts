@@ -81,6 +81,10 @@
     upgrade() { this.tone(440, 0.11, "sine", 0.045, 660); }
     hit() { this.tone(150, 0.05, "square", 0.015, 80); }
     boom() { this.tone(120, 0.25, "sawtooth", 0.045, 38); }
+    alert() {
+      this.tone(420, 0.11, "triangle", 0.045, 360);
+      setTimeout(() => this.tone(520, 0.13, "triangle", 0.04, 440), 120);
+    }
     win() {
       this.tone(392, 0.2, "sine", 0.05);
       setTimeout(() => this.tone(493.88, 0.2, "sine", 0.05), 110);
@@ -112,6 +116,8 @@
   const copyRoomBtn = document.getElementById("copyRoomBtn");
   const muteBtn = document.getElementById("muteBtn");
   const toastEl = document.getElementById("toast");
+  const attackAlertEl = document.getElementById("attackAlert");
+  const attackAlertText = document.getElementById("attackAlertText");
   const hoverTooltip = document.getElementById("hoverTooltip");
 
   const resWood = document.getElementById("resWood");
@@ -181,6 +187,10 @@
   let buildRot = 0; // 0 = horizontal, 1 = vertical (for wall/gate)
   let wallDragStart = null;
   let wallDragEnd = null;
+  let minimapPings = []; // { x, y, life, maxLife }
+  let lastAlertSound = 0;
+  let lastAlertPos = null;
+  let alertHideTimer = null;
 
   const GROUP_COLORS = {
     "1": "#c96a4b",
@@ -215,6 +225,8 @@
   let buildMode = null;
   let selectedSquadIds = new Set();
   let selectedBuildingId = null;
+  let selectedBuildingIds = new Set();
+  let lastBldClickInfo = { id: null, time: 0 };
   let controlGroups = {}; // "1".."9" -> array of squad ids
   let recruitQty = 3;
   let hoverTile = null;
@@ -310,11 +322,15 @@
       .join(" · ");
   }
 
-  function formatCostBadges(cost) {
+  function formatCostBadges(cost, showMissing = true) {
     if (!cost) return "";
+    const myR = gameState?.resources?.[String(playerId)] || {};
     return `<span class="cost-badges">` + Object.entries(cost)
       .filter(([, v]) => v > 0)
-      .map(([k, v]) => `<span class="c-badge"><span class="c-dot ${RES_LABELS[k]?.cls || ""}"></span>${v}</span>`)
+      .map(([k, v]) => {
+        const miss = showMissing && gameState && (myR[k] || 0) < v;
+        return `<span class="c-badge ${miss ? "missing" : ""}"><span class="c-dot ${RES_LABELS[k]?.cls || ""}"></span>${v}</span>`;
+      })
       .join("") + `</span>`;
   }
 
@@ -504,6 +520,10 @@
       if (selectedBuildingId && !msg.buildings.some((b) => b.id === selectedBuildingId && b.o === playerId)) {
         selectedBuildingId = null;
       }
+      const aliveB = new Set(msg.buildings.filter((b) => b.o === playerId).map((b) => b.id));
+      for (const bid of Array.from(selectedBuildingIds)) {
+        if (!aliveB.has(bid)) selectedBuildingIds.delete(bid);
+      }
 
       if (msg.reconnect_wait) {
         waitingBanner.querySelector("span:nth-child(2)").innerHTML = `Соперник отключился · ожидание переподключения (код <strong>${roomCode}</strong>)`;
@@ -529,6 +549,7 @@
       }
       lastStatus = msg.status;
       updateVision();
+      detectAttacks(msg);
 
       for (const p of msg.proj || []) {
         const dur = p.kind === "boulder" ? 0.52 : ((p.kind === "heal" || p.kind === "repair") ? 0.36 : (p.kind === "bolt" ? 0.16 : 0.24));
@@ -548,6 +569,59 @@
       updateHud();
     }
   }
+
+  function isWorldOnScreen(wx, wy) {
+    const p = worldToScreen(wx, wy);
+    return p.x >= 0 && p.x <= viewW && p.y >= 0 && p.y <= viewH;
+  }
+
+  function triggerAttackAlert(x, y, label, withSound = true) {
+    // Add minimap ping (avoid flooding identical coordinates)
+    const now = performance.now();
+    const dup = minimapPings.some((p) => Math.hypot(p.x - x, p.y - y) < 2.0 && p.life < 0.8);
+    if (!dup) {
+      minimapPings.push({ x, y, life: 0, maxLife: 4.0 });
+    }
+    if (withSound && label) {
+      lastAlertPos = { x, y };
+      if (attackAlertText) attackAlertText.textContent = `Атакуют: ${label}`;
+      attackAlertEl?.classList.remove("hidden");
+      clearTimeout(alertHideTimer);
+      alertHideTimer = setTimeout(() => attackAlertEl?.classList.add("hidden"), 5000);
+      if (now - lastAlertSound > 6000) {
+        lastAlertSound = now;
+        sfx.alert();
+      }
+    }
+  }
+
+  function detectAttacks(msg) {
+    if (!msg || msg.status !== "playing") return;
+    // Priority: own buildings taking damage
+    for (const b of msg.buildings || []) {
+      if (b.o === playerId && b.f) {
+        const name = buildingsMeta[b.t]?.name || "здание";
+        triggerAttackAlert(b.tx + 0.5, b.ty + 0.5, name, true);
+        return;
+      }
+    }
+    // Secondary: own units taking damage off-screen (quiet minimap ping + sound)
+    for (const s of msg.squads || []) {
+      if (s.o === playerId && s.f && !isWorldOnScreen(s.x, s.y)) {
+        triggerAttackAlert(s.x, s.y, "отряд", true);
+        return;
+      }
+    }
+  }
+
+  attackAlertEl?.addEventListener("click", () => {
+    if (!lastAlertPos) return;
+    camX = lastAlertPos.x;
+    camY = lastAlertPos.y;
+    clampCamera();
+    attackAlertEl.classList.add("hidden");
+    sfx.click();
+  });
 
   function spawnBurst(x, y, count, color, scale = 1) {
     for (let i = 0; i < count; i++) {
@@ -795,7 +869,7 @@
               : kind === "warehouse"
                 ? `Склад: +${spec.storage[0]} к хранилищу и +${Math.round((spec.aura_bonus?.[0] || 0.15) * 100)}% к добыче рядом (${spec.aura_radius || 4} кл.) · ${costFull}`
                 : kind === "market"
-                  ? `Рынок: торговля (спред 18% / 12% / 7%) и +0.5 / +1.0 / +1.8 золота/с · ${costFull}`
+                  ? `Рынок: торговля (спред 18% / 12% / 7%) и +0.3 / +0.65 / +1.1 золота/с · ${costFull}`
                   : kind === "armory"
                     ? `Оружейная: +10% / +16% / +22% к атаке армии (тратит 0.35–0.80 ж/с) · ${costFull}`
                     : kind === "blacksmith"
@@ -1056,7 +1130,49 @@
     renderRecruitPanel();
     updateTacticalDial();
 
-    // Context bar
+    // Context bar (multi-building selection takes priority over single building)
+    if (selectedBuildingIds.size > 1) {
+      const selList = gameState.buildings.filter((b) => selectedBuildingIds.has(b.id) && b.o === playerId);
+      if (selList.length > 1) {
+        const spec = buildingsMeta[selList[0].t];
+        const maxLv = Array.isArray(spec?.hp) ? spec.hp.length : 3;
+        const upgradable = selList
+          .filter((b) => b.ok && b.lv < maxLv && spec?.upgrade_cost?.[b.lv - 1])
+          .sort((a, b) => a.lv - b.lv);
+        // Simulate how many can be upgraded with current resources
+        const simR = { ...(gameState.resources[pid] || {}) };
+        let canCount = 0;
+        for (const b of upgradable) {
+          const c = spec.upgrade_cost[b.lv - 1];
+          if (Object.entries(c).every(([k, v]) => (simR[k] || 0) >= v)) {
+            for (const [k, v] of Object.entries(c)) simR[k] = (simR[k] || 0) - v;
+            canCount++;
+          }
+        }
+        const nextCost = upgradable.length ? spec.upgrade_cost[upgradable[0].lv - 1] : null;
+        const missMask = nextCost ? Object.entries(nextCost).filter(([, v]) => v > 0).map(([k, v]) => ((r[k] || 0) < v ? "1" : "0")).join("") : "";
+        const key = `mb:${selList[0].t}:${selList.length}:${upgradable.length}:${canCount}:${missMask}`;
+        if (key !== lastContextKey) {
+          lastContextKey = key;
+          let html = `<span class="ctx-title">${spec?.name || selList[0].t}: ${selList.length} шт.</span>`;
+          if (upgradable.length > 0 && nextCost) {
+            html += `<button class="ctx-btn ${canCount > 0 ? "" : "cant-afford"}" id="upBatchBtn" title="Сначала улучшаются здания меньшего уровня · ${formatCostFull(nextCost)}">Улучшить (${canCount}/${upgradable.length}) ${formatCostBadges(nextCost)}</button>`;
+          } else if (maxLv <= 1) {
+            html += `<span class="ctx-sub">Без улучшений</span>`;
+          } else {
+            html += `<span class="ctx-sub">Все макс. ур.</span>`;
+          }
+          contextBar.innerHTML = html;
+          contextBar.classList.remove("hidden");
+          document.getElementById("upBatchBtn")?.addEventListener("click", () => {
+            sfx.click();
+            send({ type: "upgrade_batch", building_ids: Array.from(selectedBuildingIds) });
+          });
+        }
+        return;
+      }
+    }
+
     const selB = selectedBuildingId
       ? gameState.buildings.find((b) => b.id === selectedBuildingId && b.o === playerId)
       : null;
@@ -1125,11 +1241,11 @@
           }
           if (upCost) {
             const ok = canAffordCost(upCost);
-            html += `<button class="ctx-btn ${ok ? "" : "cant-afford"}" id="upBtn">Ур.${selB.lv + 1} (${formatCost(upCost)})</button>`;
+            html += `<button class="ctx-btn ${ok ? "" : "cant-afford"}" id="upBtn" title="${formatCostFull(upCost)}">Ур.${selB.lv + 1} ${formatCostBadges(upCost)}</button>`;
           }
           if (rcKeys.length > 0) {
             const okR = canAffordCost(selB.rc);
-            html += `<button class="ctx-btn ${okR ? "" : "cant-afford"}" id="repBtn">Ремонт (${formatCost(selB.rc)})</button>`;
+            html += `<button class="ctx-btn ${okR ? "" : "cant-afford"}" id="repBtn" title="${formatCostFull(selB.rc)}">Ремонт ${formatCostBadges(selB.rc)}</button>`;
           }
           if (selB.t !== "castle") {
             html += `<button class="ctx-btn ctx-btn-danger" id="demolishBtn" title="Снести и вернуть 50% ресурсов">Снести</button>`;
@@ -1576,8 +1692,26 @@
         const ty = Math.floor(w.y);
         const pickedB = gameState.buildings.find((b) => b.o === playerId && b.tx === tx && b.ty === ty);
         selectedSquadIds.clear();
-        selectedBuildingId = pickedB ? pickedB.id : null;
-        if (pickedB) sfx.click();
+        if (pickedB) {
+          const now = performance.now();
+          const isDouble = lastBldClickInfo.id === pickedB.id && (now - lastBldClickInfo.time) < 380;
+          lastBldClickInfo = { id: pickedB.id, time: now };
+          if (isDouble) {
+            selectedBuildingIds = new Set(
+              gameState.buildings.filter((b) => b.o === playerId && b.t === pickedB.t).map((b) => b.id)
+            );
+            selectedBuildingId = pickedB.id;
+            const bname = buildingsMeta[pickedB.t]?.name || pickedB.t;
+            showToast(`Выбраны все: ${bname} (${selectedBuildingIds.size} шт.)`);
+          } else {
+            selectedBuildingIds = new Set([pickedB.id]);
+            selectedBuildingId = pickedB.id;
+          }
+          sfx.click();
+        } else {
+          selectedBuildingId = null;
+          selectedBuildingIds.clear();
+        }
       }
     }
 
@@ -1613,6 +1747,7 @@
       buildMode = null;
       selectedSquadIds.clear();
       selectedBuildingId = null;
+      selectedBuildingIds.clear();
       renderBuildButtons(true);
       updateHud();
       return;
@@ -1832,7 +1967,7 @@
     const cx = px + s / 2;
     const cy = py + s / 2;
     const tc = teamColors(b.o);
-    const sel = b.id === selectedBuildingId;
+    const sel = b.id === selectedBuildingId || selectedBuildingIds.has(b.id);
 
     if (sel) {
       ctx.strokeStyle = tc.main;
@@ -1920,6 +2055,9 @@
     ctx.strokeStyle = ink;
     ctx.lineWidth = lw;
 
+    const gold = b.f ? "#fff5d6" : "#d9a441";
+    const goldLight = b.f ? "#fffaf0" : "#f5d78a";
+
     if (b.t === "castle") {
       // Courtyard base wall
       ctx.fillStyle = stone;
@@ -1943,6 +2081,22 @@
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+      // Level 2+: two tall side bastions
+      if (b.lv >= 2) {
+        for (const bx of [px + s * 0.16, px + s * 0.70]) {
+          ctx.fillStyle = wall;
+          ctx.fillRect(bx, py + s * 0.18, s * 0.14, s * 0.44);
+          ctx.strokeRect(bx, py + s * 0.18, s * 0.14, s * 0.44);
+          ctx.fillStyle = b.lv === 3 ? gold : roof;
+          ctx.beginPath();
+          ctx.moveTo(bx + s * 0.07, py + s * 0.08);
+          ctx.lineTo(bx + s * 0.16, py + s * 0.20);
+          ctx.lineTo(bx - s * 0.02, py + s * 0.20);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
       // 4 corner round turrets
       const turrets = [
         [px + s * 0.14, py + s * 0.32],
@@ -1953,7 +2107,7 @@
       for (const [tx, ty] of turrets) {
         ctx.fillStyle = stone;
         ctx.beginPath(); ctx.arc(tx, ty, s * 0.11, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        ctx.fillStyle = roof;
+        ctx.fillStyle = b.lv === 3 ? gold : roof;
         ctx.beginPath(); ctx.arc(tx, ty - s * 0.02, s * 0.07, 0, Math.PI * 2); ctx.fill();
       }
       // Arched oak gatehouse
@@ -1965,6 +2119,11 @@
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+      // Level 3: golden central medallion dome
+      if (b.lv === 3) {
+        ctx.fillStyle = gold;
+        ctx.beginPath(); ctx.arc(cx, py + s * 0.28, s * 0.085, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
       // Team flag on keep apex
       ctx.beginPath(); ctx.moveTo(cx, py + s * 0.06); ctx.lineTo(cx, py - s * 0.07); ctx.stroke();
       ctx.fillStyle = roof;
@@ -1975,41 +2134,72 @@
       ctx.closePath();
       ctx.fill();
     } else if (b.t === "house") {
-      // Plaster front & shaded side wall
-      ctx.fillStyle = wall;
-      roundRect(ctx, px + s * 0.18, py + s * 0.42, s * 0.64, s * 0.38, s * 0.04);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = wallShade;
-      ctx.fillRect(px + s * 0.60, py + s * 0.43, s * 0.21, s * 0.36);
-      // Chimney
-      ctx.fillStyle = stoneDark;
-      ctx.fillRect(px + s * 0.64, py + s * 0.17, s * 0.1, s * 0.2);
-      ctx.strokeRect(px + s * 0.64, py + s * 0.17, s * 0.1, s * 0.2);
-      // Pitched gable roof
-      ctx.fillStyle = roof;
-      ctx.beginPath();
-      ctx.moveTo(px + s * 0.10, py + s * 0.46);
-      ctx.lineTo(cx, py + s * 0.14);
-      ctx.lineTo(px + s * 0.90, py + s * 0.46);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      // Sunlit roof slope highlight
-      ctx.fillStyle = roofLight;
-      ctx.beginPath();
-      ctx.moveTo(px + s * 0.14, py + s * 0.44);
-      ctx.lineTo(cx, py + s * 0.17);
-      ctx.lineTo(cx, py + s * 0.44);
-      ctx.closePath();
-      ctx.fill();
-      // Door & warm window
-      ctx.fillStyle = woodDark;
-      roundRect(ctx, px + s * 0.30, py + s * 0.59, s * 0.14, s * 0.21, s * 0.03);
-      ctx.fill();
-      ctx.fillStyle = "#f2d68a";
-      ctx.fillRect(px + s * 0.52, py + s * 0.54, s * 0.14, s * 0.13);
-      ctx.strokeRect(px + s * 0.52, py + s * 0.54, s * 0.14, s * 0.13);
+      if (b.lv >= 2) {
+        // Level 2+: taller 2-story house
+        ctx.fillStyle = wall;
+        roundRect(ctx, px + s * 0.15, py + s * 0.30, s * 0.70, s * 0.50, s * 0.04);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = wallShade;
+        ctx.fillRect(px + s * 0.58, py + s * 0.31, s * 0.26, s * 0.48);
+        if (b.lv === 3) {
+          // Level 3: manor side wing with gold cornice
+          ctx.fillStyle = wall;
+          ctx.fillRect(px + s * 0.06, py + s * 0.50, s * 0.16, s * 0.30);
+          ctx.strokeRect(px + s * 0.06, py + s * 0.50, s * 0.16, s * 0.30);
+          ctx.fillStyle = gold;
+          ctx.fillRect(px + s * 0.05, py + s * 0.47, s * 0.18, s * 0.06);
+          ctx.strokeRect(px + s * 0.05, py + s * 0.47, s * 0.18, s * 0.06);
+        }
+        ctx.fillStyle = roof;
+        ctx.beginPath();
+        ctx.moveTo(px + s * 0.08, py + s * 0.34);
+        ctx.lineTo(cx, py + s * 0.09);
+        ctx.lineTo(px + s * 0.92, py + s * 0.34);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#f2d68a";
+        for (const wy of [0.39, 0.55]) {
+          ctx.fillRect(px + s * 0.26, py + s * wy, s * 0.12, s * 0.10); ctx.strokeRect(px + s * 0.26, py + s * wy, s * 0.12, s * 0.10);
+          ctx.fillRect(px + s * 0.56, py + s * wy, s * 0.12, s * 0.10); ctx.strokeRect(px + s * 0.56, py + s * wy, s * 0.12, s * 0.10);
+        }
+        ctx.fillStyle = woodDark;
+        roundRect(ctx, px + s * 0.42, py + s * 0.62, s * 0.13, s * 0.18, s * 0.02);
+        ctx.fill();
+      } else {
+        // Level 1: cozy cottage
+        ctx.fillStyle = wall;
+        roundRect(ctx, px + s * 0.18, py + s * 0.42, s * 0.64, s * 0.38, s * 0.04);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = wallShade;
+        ctx.fillRect(px + s * 0.60, py + s * 0.43, s * 0.21, s * 0.36);
+        ctx.fillStyle = stoneDark;
+        ctx.fillRect(px + s * 0.64, py + s * 0.17, s * 0.1, s * 0.2);
+        ctx.strokeRect(px + s * 0.64, py + s * 0.17, s * 0.1, s * 0.2);
+        ctx.fillStyle = roof;
+        ctx.beginPath();
+        ctx.moveTo(px + s * 0.10, py + s * 0.46);
+        ctx.lineTo(cx, py + s * 0.14);
+        ctx.lineTo(px + s * 0.90, py + s * 0.46);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = roofLight;
+        ctx.beginPath();
+        ctx.moveTo(px + s * 0.14, py + s * 0.44);
+        ctx.lineTo(cx, py + s * 0.17);
+        ctx.lineTo(cx, py + s * 0.44);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = woodDark;
+        roundRect(ctx, px + s * 0.30, py + s * 0.59, s * 0.14, s * 0.21, s * 0.03);
+        ctx.fill();
+        ctx.fillStyle = "#f2d68a";
+        ctx.fillRect(px + s * 0.52, py + s * 0.54, s * 0.14, s * 0.13);
+        ctx.strokeRect(px + s * 0.52, py + s * 0.54, s * 0.14, s * 0.13);
+      }
     } else if (b.t === "farm") {
       // Plowed golden field patch
       ctx.fillStyle = b.f ? "#fff5df" : "#d8ad5a";
@@ -2038,6 +2228,27 @@
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+      // Level 2+: grain silo
+      if (b.lv >= 2) {
+        ctx.fillStyle = stone;
+        ctx.fillRect(px + s * 0.56, py + s * 0.20, s * 0.16, s * 0.26);
+        ctx.strokeRect(px + s * 0.56, py + s * 0.20, s * 0.16, s * 0.26);
+        ctx.fillStyle = b.lv === 3 ? gold : roof;
+        ctx.beginPath(); ctx.arc(px + s * 0.64, py + s * 0.20, s * 0.09, Math.PI, 0); ctx.fill(); ctx.stroke();
+      }
+      // Level 3: windmill blades
+      if (b.lv === 3) {
+        ctx.strokeStyle = woodDark;
+        ctx.lineWidth = Math.max(1.6, lw * 1.5);
+        ctx.beginPath();
+        ctx.moveTo(px + s * 0.54, py + s * 0.12);
+        ctx.lineTo(px + s * 0.88, py + s * 0.44);
+        ctx.moveTo(px + s * 0.88, py + s * 0.12);
+        ctx.lineTo(px + s * 0.54, py + s * 0.44);
+        ctx.stroke();
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw;
+      }
       // Hay bale in bottom-right
       ctx.fillStyle = "#e8c46a";
       ctx.beginPath(); ctx.arc(px + s * 0.74, py + s * 0.68, s * 0.085, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
@@ -2048,8 +2259,19 @@
       roundRect(ctx, px + s * 0.16, py + s * 0.38, s * 0.54, s * 0.38, s * 0.04);
       ctx.fill();
       ctx.stroke();
+      // Level 2+: stone mill extension; Level 3: tall chimney
+      if (b.lv >= 2) {
+        ctx.fillStyle = stone;
+        ctx.fillRect(px + s * 0.60, py + s * 0.32, s * 0.24, s * 0.44);
+        ctx.strokeRect(px + s * 0.60, py + s * 0.32, s * 0.24, s * 0.44);
+        if (b.lv === 3) {
+          ctx.fillStyle = stoneDark;
+          ctx.fillRect(px + s * 0.70, py + s * 0.12, s * 0.10, s * 0.22);
+          ctx.strokeRect(px + s * 0.70, py + s * 0.12, s * 0.10, s * 0.22);
+        }
+      }
       // Slanted plank roof
-      ctx.fillStyle = "#6c8c57";
+      ctx.fillStyle = b.lv === 3 ? "#5a7c48" : "#6c8c57";
       ctx.beginPath();
       ctx.moveTo(px + s * 0.10, py + s * 0.42);
       ctx.lineTo(px + s * 0.43, py + s * 0.16);
@@ -2058,7 +2280,7 @@
       ctx.fill();
       ctx.stroke();
       // Saw blade disc on side
-      ctx.fillStyle = "#c8ced4";
+      ctx.fillStyle = b.lv === 3 ? goldLight : "#c8ced4";
       ctx.beginPath(); ctx.arc(px + s * 0.68, py + s * 0.55, s * 0.11, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       ctx.fillStyle = woodDark;
       ctx.beginPath(); ctx.arc(px + s * 0.68, py + s * 0.55, s * 0.03, 0, Math.PI * 2); ctx.fill();
@@ -2083,15 +2305,20 @@
       ctx.fillStyle = "#7c776e";
       roundRect(ctx, px + s * 0.24, py + s * 0.36, s * 0.52, s * 0.36, s * 0.10);
       ctx.fill();
+      // Level 2+: reinforced stone winch tower on left
+      if (b.lv >= 2) {
+        ctx.fillStyle = stone;
+        ctx.fillRect(px + s * 0.14, py + s * 0.26, s * 0.18, s * 0.36);
+        ctx.strokeRect(px + s * 0.14, py + s * 0.26, s * 0.18, s * 0.36);
+      }
       // Wooden crane A-frame
-      ctx.strokeStyle = woodDark;
+      ctx.strokeStyle = b.lv === 3 ? gold : woodDark;
       ctx.lineWidth = Math.max(1.2, lw * 1.3);
       ctx.beginPath();
       ctx.moveTo(px + s * 0.24, py + s * 0.44);
       ctx.lineTo(px + s * 0.46, py + s * 0.14);
       ctx.lineTo(px + s * 0.62, py + s * 0.40);
       ctx.stroke();
-      // Hanging stone block
       ctx.strokeStyle = ink;
       ctx.lineWidth = lw;
       ctx.beginPath(); ctx.moveTo(px + s * 0.46, py + s * 0.14); ctx.lineTo(px + s * 0.46, py + s * 0.48); ctx.stroke();
@@ -2101,6 +2328,11 @@
       ctx.strokeRect(px + s * 0.56, py + s * 0.62, s * 0.2, s * 0.14);
       ctx.fillRect(px + s * 0.62, py + s * 0.50, s * 0.16, s * 0.12);
       ctx.strokeRect(px + s * 0.62, py + s * 0.50, s * 0.16, s * 0.12);
+      if (b.lv === 3) {
+        ctx.fillStyle = goldLight;
+        ctx.fillRect(px + s * 0.65, py + s * 0.38, s * 0.14, s * 0.11);
+        ctx.strokeRect(px + s * 0.65, py + s * 0.38, s * 0.14, s * 0.11);
+      }
     } else if (b.t === "iron_mine") {
       // Rocky ore hill
       ctx.fillStyle = COLORS.ironBase;
@@ -2111,7 +2343,6 @@
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      // Highlight facet
       ctx.fillStyle = COLORS.ironTop;
       ctx.beginPath();
       ctx.moveTo(cx, py + s * 0.16);
@@ -2127,27 +2358,43 @@
       ctx.lineTo(cx - s * 0.16, py + s * 0.78);
       ctx.closePath();
       ctx.fill();
-      // Timber beam frame
-      ctx.strokeStyle = wood;
-      ctx.lineWidth = Math.max(1.4, lw * 1.4);
+      // Frame (timber -> stone arch -> gold lantern arch)
+      ctx.strokeStyle = b.lv === 1 ? wood : (b.lv === 2 ? stone : gold);
+      ctx.lineWidth = Math.max(1.4, lw * 1.45);
       ctx.beginPath();
       ctx.moveTo(cx - s * 0.16, py + s * 0.78);
       ctx.lineTo(cx - s * 0.16, py + s * 0.50);
       ctx.lineTo(cx + s * 0.16, py + s * 0.50);
       ctx.lineTo(cx + s * 0.16, py + s * 0.78);
       ctx.stroke();
-      // Ore glint
-      ctx.fillStyle = "#c8d8e8";
+      if (b.lv >= 2) {
+        // Mine cart rail track
+        ctx.strokeStyle = "#4d5560";
+        ctx.lineWidth = Math.max(1.0, lw);
+        ctx.beginPath();
+        ctx.moveTo(cx - s * 0.08, py + s * 0.78); ctx.lineTo(cx - s * 0.08, py + s * 0.86);
+        ctx.moveTo(cx + s * 0.08, py + s * 0.78); ctx.lineTo(cx + s * 0.08, py + s * 0.86);
+        ctx.stroke();
+      }
+      // Ore glint(s)
+      ctx.fillStyle = b.lv === 3 ? goldLight : "#c8d8e8";
       ctx.beginPath(); ctx.arc(px + s * 0.72, py + s * 0.42, s * 0.055, 0, Math.PI * 2); ctx.fill();
+      if (b.lv === 3) {
+        ctx.beginPath(); ctx.arc(px + s * 0.28, py + s * 0.36, s * 0.05, 0, Math.PI * 2); ctx.fill();
+      }
     } else if (b.t === "warehouse") {
-      // Broad storehouse stone plinth + plaster body
+      // Level 2+: side annex wing
+      if (b.lv >= 2) {
+        ctx.fillStyle = wallShade;
+        ctx.fillRect(px + s * 0.06, py + s * 0.44, s * 0.16, s * 0.34);
+        ctx.strokeRect(px + s * 0.06, py + s * 0.44, s * 0.16, s * 0.34);
+      }
       ctx.fillStyle = stone;
       ctx.fillRect(px + s * 0.12, py + s * 0.68, s * 0.76, s * 0.12);
       ctx.fillStyle = wall;
       roundRect(ctx, px + s * 0.14, py + s * 0.36, s * 0.72, s * 0.36, s * 0.04);
       ctx.fill();
       ctx.stroke();
-      // Broad hipped timber roof
       ctx.fillStyle = "#9d7651";
       ctx.beginPath();
       ctx.moveTo(px + s * 0.08, py + s * 0.40);
@@ -2157,50 +2404,55 @@
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      // Ridge highlight
-      ctx.fillStyle = "#ba926a";
+      ctx.fillStyle = b.lv === 3 ? gold : "#ba926a";
       ctx.fillRect(px + s * 0.24, py + s * 0.19, s * 0.52, s * 0.07);
-      // Wide double barn doors
       ctx.fillStyle = woodDark;
       roundRect(ctx, cx - s * 0.17, py + s * 0.50, s * 0.34, s * 0.28, s * 0.03);
       ctx.fill();
       ctx.stroke();
       ctx.beginPath(); ctx.moveTo(cx, py + s * 0.50); ctx.lineTo(cx, py + s * 0.78); ctx.stroke();
-      // Small crate beside door
       ctx.fillStyle = "#d4ad73";
       ctx.fillRect(px + s * 0.70, py + s * 0.64, s * 0.12, s * 0.12);
       ctx.strokeRect(px + s * 0.70, py + s * 0.64, s * 0.12, s * 0.12);
     } else if (b.t === "market") {
-      // Wooden platform deck
       ctx.fillStyle = "#dccbb0";
       roundRect(ctx, px + s * 0.10, py + s * 0.38, s * 0.80, s * 0.44, s * 0.06);
       ctx.fill();
       ctx.stroke();
-      // Stall counter & goods
       ctx.fillStyle = wood;
       ctx.fillRect(px + s * 0.18, py + s * 0.56, s * 0.64, s * 0.16);
       ctx.strokeRect(px + s * 0.18, py + s * 0.56, s * 0.64, s * 0.16);
-      ctx.fillStyle = "#e0b34f";
-      ctx.beginPath(); ctx.arc(px + s * 0.32, py + s * 0.55, s * 0.06, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = "#7a9e60";
-      ctx.beginPath(); ctx.arc(px + s * 0.50, py + s * 0.55, s * 0.06, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = "#c96a4b";
-      ctx.beginPath(); ctx.arc(px + s * 0.68, py + s * 0.55, s * 0.06, 0, Math.PI * 2); ctx.fill();
-      // Striped awning roof
+      ctx.fillStyle = "#e0b34f"; ctx.beginPath(); ctx.arc(px + s * 0.32, py + s * 0.55, s * 0.06, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#7a9e60"; ctx.beginPath(); ctx.arc(px + s * 0.50, py + s * 0.55, s * 0.06, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#c96a4b"; ctx.beginPath(); ctx.arc(px + s * 0.68, py + s * 0.55, s * 0.06, 0, Math.PI * 2); ctx.fill();
       const stripes = 5;
       const aw = s * 0.80 / stripes;
       for (let i = 0; i < stripes; i++) {
-        ctx.fillStyle = i % 2 === 0 ? "#d99b38" : "#fdf6e8";
+        ctx.fillStyle = i % 2 === 0 ? (b.lv === 3 ? gold : "#d99b38") : "#fdf6e8";
         ctx.fillRect(px + s * 0.10 + i * aw, py + s * 0.22, aw + 0.3, s * 0.20);
       }
       ctx.strokeRect(px + s * 0.10, py + s * 0.22, s * 0.80, s * 0.20);
+      if (b.lv >= 2) {
+        // Upper merchant canopy peak
+        ctx.fillStyle = b.lv === 3 ? roof : "#b87c24";
+        ctx.beginPath();
+        ctx.moveTo(px + s * 0.24, py + s * 0.22);
+        ctx.lineTo(cx, py + s * 0.09);
+        ctx.lineTo(px + s * 0.76, py + s * 0.22);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
     } else if (b.t === "armory") {
-      // Stone workshop base
+      if (b.lv >= 2) {
+        ctx.fillStyle = stoneDark;
+        ctx.fillRect(px + s * 0.68, py + s * 0.14, s * 0.11, s * 0.26);
+        ctx.strokeRect(px + s * 0.68, py + s * 0.14, s * 0.11, s * 0.26);
+      }
       ctx.fillStyle = wall;
       roundRect(ctx, px + s * 0.16, py + s * 0.38, s * 0.68, s * 0.42, s * 0.05);
       ctx.fill();
       ctx.stroke();
-      // Pitched team-colored roof
       ctx.fillStyle = roof;
       ctx.beginPath();
       ctx.moveTo(px + s * 0.11, py + s * 0.42);
@@ -2209,56 +2461,62 @@
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      // Crossed sword emblem on front
-      ctx.strokeStyle = "#4b5563";
+      ctx.strokeStyle = b.lv === 3 ? gold : "#4b5563";
       ctx.lineWidth = Math.max(1.2, lw * 1.25);
       ctx.beginPath();
-      ctx.moveTo(cx - s * 0.14, py + s * 0.70);
-      ctx.lineTo(cx + s * 0.14, py + s * 0.48);
-      ctx.moveTo(cx + s * 0.14, py + s * 0.70);
-      ctx.lineTo(cx - s * 0.14, py + s * 0.48);
+      ctx.moveTo(cx - s * 0.14, py + s * 0.70); ctx.lineTo(cx + s * 0.14, py + s * 0.48);
+      ctx.moveTo(cx + s * 0.14, py + s * 0.70); ctx.lineTo(cx - s * 0.14, py + s * 0.48);
       ctx.stroke();
       ctx.strokeStyle = ink;
       ctx.lineWidth = lw;
     } else if (b.t === "blacksmith") {
-      // Round stone forge base
       ctx.fillStyle = stone;
-      ctx.beginPath(); ctx.arc(cx, py + s * 0.50, s * 0.34, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      // Glowing hearth chimney
+      ctx.beginPath(); ctx.arc(cx, py + s * 0.50, s * (b.lv >= 2 ? 0.37 : 0.34), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      if (b.lv === 3) {
+        ctx.strokeStyle = gold;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath(); ctx.arc(cx, py + s * 0.50, s * 0.37, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw;
+      }
       ctx.fillStyle = "#5c5750";
       ctx.beginPath(); ctx.arc(px + s * 0.36, py + s * 0.36, s * 0.16, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = "#e67e3c";
+      ctx.fillStyle = b.lv === 3 ? "#f59e0b" : "#e67e3c";
       ctx.beginPath(); ctx.arc(px + s * 0.36, py + s * 0.36, s * 0.085, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = "#f9d678";
       ctx.beginPath(); ctx.arc(px + s * 0.36, py + s * 0.36, s * 0.04, 0, Math.PI * 2); ctx.fill();
-      // Anvil / shield badge in front-right
       ctx.fillStyle = "#4a5562";
       roundRect(ctx, px + s * 0.52, py + s * 0.54, s * 0.24, s * 0.14, s * 0.04);
       ctx.fill();
       ctx.stroke();
-      // Small wooden block under anvil
       ctx.fillStyle = woodDark;
       ctx.fillRect(px + s * 0.56, py + s * 0.67, s * 0.16, s * 0.10);
     } else if (b.t === "barracks") {
-      // Fortified stone hall
       ctx.fillStyle = stone;
       roundRect(ctx, px + s * 0.12, py + s * 0.30, s * 0.76, s * 0.50, s * 0.06);
       ctx.fill();
       ctx.stroke();
-      // Shaded wall face
       ctx.fillStyle = stoneDark;
       ctx.fillRect(px + s * 0.13, py + s * 0.64, s * 0.74, s * 0.15);
-      // Team roof band
       ctx.fillStyle = roof;
       roundRect(ctx, px + s * 0.10, py + s * 0.22, s * 0.80, s * 0.18, s * 0.04);
       ctx.fill();
       ctx.stroke();
-      // Crenellations along parapet
       ctx.fillStyle = roofDark;
       for (let i = 0; i < 4; i++) {
         ctx.fillRect(px + s * (0.16 + i * 0.18), py + s * 0.16, s * 0.10, s * 0.08);
       }
-      // Heavy arched gate
+      // Level 2+: side corner turrets
+      if (b.lv >= 2) {
+        for (const bx of [px + s * 0.06, px + s * 0.80]) {
+          ctx.fillStyle = stone;
+          ctx.fillRect(bx, py + s * 0.20, s * 0.14, s * 0.58);
+          ctx.strokeRect(bx, py + s * 0.20, s * 0.14, s * 0.58);
+          ctx.fillStyle = b.lv === 3 ? gold : roof;
+          ctx.fillRect(bx - 1, py + s * 0.16, s * 0.16, s * 0.08);
+          ctx.strokeRect(bx - 1, py + s * 0.16, s * 0.16, s * 0.08);
+        }
+      }
       ctx.fillStyle = woodDark;
       ctx.beginPath();
       ctx.arc(cx, py + s * 0.63, s * 0.13, Math.PI, 0);
@@ -2267,18 +2525,15 @@
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      // Twin side banners
-      ctx.fillStyle = roof;
+      ctx.fillStyle = b.lv === 3 ? gold : roof;
       ctx.fillRect(px + s * 0.20, py + s * 0.45, s * 0.08, s * 0.18);
       ctx.fillRect(px + s * 0.72, py + s * 0.45, s * 0.08, s * 0.18);
     } else if (b.t === "workshop") {
-      // Stone engineering workshop
       ctx.fillStyle = stone;
       roundRect(ctx, px + s * 0.12, py + s * 0.36, s * 0.76, s * 0.44, s * 0.05);
       ctx.fill();
       ctx.stroke();
-      // Timber roof
-      ctx.fillStyle = "#7d6448";
+      ctx.fillStyle = b.lv === 3 ? "#6b543a" : "#7d6448";
       ctx.beginPath();
       ctx.moveTo(px + s * 0.08, py + s * 0.40);
       ctx.lineTo(cx, py + s * 0.14);
@@ -2286,13 +2541,15 @@
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      // Wooden gear/wheel on left
-      ctx.fillStyle = wood;
+      ctx.fillStyle = b.lv === 3 ? gold : wood;
       ctx.beginPath(); ctx.arc(px + s * 0.34, py + s * 0.59, s * 0.14, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       ctx.fillStyle = ink;
       ctx.beginPath(); ctx.arc(px + s * 0.34, py + s * 0.59, s * 0.045, 0, Math.PI * 2); ctx.fill();
-      // Hoist beam on right
-      ctx.strokeStyle = woodDark;
+      if (b.lv >= 2) {
+        ctx.fillStyle = stoneDark;
+        ctx.beginPath(); ctx.arc(px + s * 0.52, py + s * 0.66, s * 0.09, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+      ctx.strokeStyle = b.lv === 3 ? gold : woodDark;
       ctx.lineWidth = Math.max(1.4, lw * 1.4);
       ctx.beginPath();
       ctx.moveTo(px + s * 0.54, py + s * 0.68);
@@ -2502,6 +2759,7 @@
       ctx.arc(cx, py + s * 0.16, Math.max(3, s * 0.075), 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+    } else if (b.t === "tower") {
       // Tapered cylindrical stone base
       ctx.fillStyle = stoneDark;
       ctx.beginPath();
@@ -2521,28 +2779,35 @@
       ctx.lineTo(cx, py + s * 0.78);
       ctx.closePath();
       ctx.fill();
+      // Level 2+: second projecting parapet gallery
+      if (b.lv >= 2) {
+        ctx.fillStyle = stone;
+        roundRect(ctx, px + s * 0.20, py + s * 0.46, s * 0.60, s * 0.10, s * 0.03);
+        ctx.fill();
+        ctx.stroke();
+      }
       // Arrow slit
       ctx.fillStyle = "#2d261f";
-      ctx.fillRect(cx - s * 0.025, py + s * 0.48, s * 0.05, s * 0.14);
+      ctx.fillRect(cx - s * 0.025, py + s * 0.58, s * 0.05, s * 0.12);
       // Crown battlements
       ctx.fillStyle = stone;
       roundRect(ctx, px + s * 0.23, py + s * 0.24, s * 0.54, s * 0.14, s * 0.04);
       ctx.fill();
       ctx.stroke();
-      // Conical team roof
-      ctx.fillStyle = roof;
+      // Conical roof (team color -> tall golden spire at lvl 3)
+      ctx.fillStyle = b.lv === 3 ? gold : roof;
       ctx.beginPath();
       ctx.moveTo(px + s * 0.20, py + s * 0.26);
-      ctx.lineTo(cx, py + s * 0.02);
+      ctx.lineTo(cx, py + s * (b.lv === 3 ? -0.02 : 0.02));
       ctx.lineTo(px + s * 0.80, py + s * 0.26);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
       // Roof highlight
-      ctx.fillStyle = roofLight;
+      ctx.fillStyle = b.lv === 3 ? goldLight : roofLight;
       ctx.beginPath();
       ctx.moveTo(px + s * 0.24, py + s * 0.24);
-      ctx.lineTo(cx, py + s * 0.05);
+      ctx.lineTo(cx, py + s * (b.lv === 3 ? 0.01 : 0.05));
       ctx.lineTo(cx, py + s * 0.24);
       ctx.closePath();
       ctx.fill();
@@ -2925,6 +3190,21 @@
       }
     }
 
+    // Pulsing red attack pings on minimap
+    minimapPings = minimapPings.filter((pg) => {
+      if (pg.life >= pg.maxLife) return false;
+      const wave = (pg.life * 2.2) % 1;
+      miniCtx.save();
+      miniCtx.strokeStyle = "#c94332";
+      miniCtx.globalAlpha = (1 - wave) * (1 - pg.life / pg.maxLife * 0.4);
+      miniCtx.lineWidth = 1.8;
+      miniCtx.beginPath();
+      miniCtx.arc(pg.x * tw, pg.y * th, 3 + wave * 12, 0, Math.PI * 2);
+      miniCtx.stroke();
+      miniCtx.restore();
+      return true;
+    });
+
     // Viewport frame
     const tl = screenToWorld(0, 0);
     const br = screenToWorld(viewW, viewH);
@@ -3045,9 +3325,12 @@
       });
 
       if (gameState) {
-        for (const b of gameState.buildings) {
-          if (b.tx >= sx - 1 && b.tx <= ex + 1 && b.ty >= sy - 1 && b.ty <= ey + 1) drawBuilding(b);
-        }
+        // Draw low buildings first (farm, wall, gate), normal next, tall structures (tower, castle) ALWAYS on top
+        const layerOf = (t) => (t === "farm" || t === "wall" || t === "gate") ? 0 : ((t === "tower" || t === "castle") ? 2 : 1);
+        const visB = gameState.buildings
+          .filter((b) => b.tx >= sx - 1 && b.tx <= ex + 1 && b.ty >= sy - 1 && b.ty <= ey + 1)
+          .sort((a, b) => layerOf(a.t) - layerOf(b.t) || a.ty - b.ty);
+        for (const b of visB) drawBuilding(b);
         const alpha = Math.min(1, (now - lastSnapshotTime) / 98);
         for (const s of gameState.squads) drawSquad(s, alpha);
         drawGroupMarkers();
@@ -3117,6 +3400,7 @@
         ctx.stroke();
       }
 
+      for (const pg of minimapPings) pg.life += dt;
       drawMinimap();
       updateHoverTooltip();
     } else if (hoverTooltip) {

@@ -81,9 +81,9 @@ body,
 .status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 14px;
-  font-size: 13px;
+  gap: 12px;
+  padding: 9px 16px;
+  font-size: 15px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -99,7 +99,7 @@ body,
 }
 
 .res-name {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--muted);
 }
@@ -114,9 +114,9 @@ body,
 }
 
 .stat-tag {
-  font-size: 10px;
+  font-size: 11.5px;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   color: var(--muted);
   font-weight: 600;
 }
@@ -130,8 +130,8 @@ body,
 
 .dot {
   display: inline-block;
-  width: 9px;
-  height: 9px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   flex-shrink: 0;
 }
@@ -290,12 +290,12 @@ body,
 /* Right-side stacked collapsible panels (Recruit + Market) */
 .side-panels {
   position: fixed;
-  top: 66px;
+  top: 72px;
   right: 16px;
-  width: 236px;
+  width: 268px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   z-index: 22;
 }
 
@@ -304,8 +304,8 @@ body,
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 10px 12px;
+  border-radius: 18px;
+  padding: 12px 14px;
   box-shadow: var(--shadow-sm);
 }
 
@@ -339,7 +339,7 @@ body,
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 700;
   margin-bottom: 10px;
   padding-bottom: 8px;
@@ -385,7 +385,7 @@ body,
   grid-template-columns: 1fr auto auto;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .market-name {
@@ -396,13 +396,13 @@ body,
 }
 
 .m-btn {
-  padding: 4px 8px;
+  padding: 5px 9px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: #f5efe5;
   color: var(--text);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -433,12 +433,12 @@ body,
 
 .r-qty-btn {
   flex: 1;
-  height: 22px;
+  height: 26px;
   border: none;
   background: transparent;
   border-radius: 6px;
   font-family: inherit;
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
   color: var(--muted);
@@ -457,12 +457,12 @@ body,
 }
 
 .rec-group-lbl {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
-  margin-top: 3px;
+  margin-top: 4px;
   display: flex;
   justify-content: space-between;
 }
@@ -473,13 +473,13 @@ body,
   justify-content: space-between;
   gap: 6px;
   width: 100%;
-  padding: 5px 8px;
+  padding: 7px 10px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: #f5efe5;
   color: var(--text);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   text-align: left;
@@ -521,18 +521,52 @@ body,
 .c-badge {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  font-size: 9.5px;
+  gap: 3px;
+  font-size: 11px;
   color: var(--muted);
-  line-height: 1;
+  line-height: 1.1;
 }
 
 .c-dot {
-  width: 6.5px;
-  height: 6.5px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   display: inline-block;
   flex-shrink: 0;
+}
+
+/* Clickable attack alert chip */
+.attack-alert {
+  position: fixed;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1.5px solid #c95240;
+  background: rgba(253, 240, 237, 0.96);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #8f2d1e;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 6px 20px rgba(181, 69, 52, 0.24);
+  z-index: 44;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+
+.attack-alert:hover {
+  background: #fae3de;
+  transform: translateX(-50%) scale(1.03);
+}
+
+.attack-alert .pulse-dot {
+  background: #c95240;
 }
 
 /* Toast */
@@ -555,15 +589,15 @@ body,
 /* Hover tooltip */
 .hover-tooltip {
   position: fixed;
-  padding: 7px 11px;
+  padding: 8px 13px;
   border-radius: 12px;
   background: rgba(253, 250, 245, 0.96);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-sm);
-  font-size: 12px;
-  line-height: 1.35;
+  font-size: 13.5px;
+  line-height: 1.4;
   color: var(--text);
   pointer-events: none;
   z-index: 40;
@@ -576,12 +610,12 @@ body,
 }
 
 .hover-tooltip .tt-sub {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
 }
 
 .hover-tooltip .tt-accent {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: #467031;
 }
@@ -589,11 +623,11 @@ body,
 /* Circular Tactical Dial (Rome: Total War style, warm paper aesthetic) */
 .tactical-dial {
   position: fixed;
-  bottom: 94px;
+  bottom: 34px;
   left: 50%;
   transform: translateX(-50%);
-  width: 156px;
-  height: 156px;
+  width: 176px;
+  height: 176px;
   border-radius: 50%;
   background: radial-gradient(circle at 35% 30%, #fffdf9 0%, #f5eee2 72%, #ebe1d0 100%);
   border: 1.5px solid var(--border-strong);
@@ -616,8 +650,8 @@ body,
   align-items: center;
   justify-content: center;
   gap: 2px;
-  width: 52px;
-  height: 44px;
+  width: 60px;
+  height: 50px;
   border-radius: 13px;
   border: 1px solid transparent;
   background: transparent;
@@ -692,14 +726,14 @@ body,
   box-shadow: 0 2px 10px rgba(79, 116, 145, 0.35);
 }
 
-.dial-top { top: 6px; left: 50%; margin-left: -26px; }
-.dial-right { right: 5px; top: 50%; margin-top: -22px; }
-.dial-bottom { bottom: 6px; left: 50%; margin-left: -26px; }
-.dial-left { left: 5px; top: 50%; margin-top: -22px; }
+.dial-top { top: 7px; left: 50%; margin-left: -30px; }
+.dial-right { right: 6px; top: 50%; margin-top: -25px; }
+.dial-bottom { bottom: 7px; left: 50%; margin-left: -30px; }
+.dial-left { left: 6px; top: 50%; margin-top: -25px; }
 
 .dial-svg {
-  width: 17px;
-  height: 17px;
+  width: 20px;
+  height: 20px;
   fill: currentColor;
   display: block;
 }
@@ -713,7 +747,7 @@ body,
 }
 
 .dial-lbl {
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.01em;
   line-height: 1;
@@ -778,12 +812,12 @@ body,
 }
 
 .cat-tab {
-  padding: 4px 9px;
+  padding: 5px 11px;
   border: none;
   background: transparent;
   border-radius: 8px;
   font-family: inherit;
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--muted);
   cursor: pointer;
@@ -813,8 +847,8 @@ body,
   align-items: center;
   justify-content: center;
   gap: 3px;
-  min-width: 78px;
-  padding: 6px 9px;
+  min-width: 88px;
+  padding: 7px 10px;
   border: 1px solid transparent;
   background: transparent;
   border-radius: 12px;
@@ -825,8 +859,8 @@ body,
 }
 
 .cmd-icon {
-  width: 28px;
-  height: 28px;
+  width: 34px;
+  height: 34px;
   display: block;
   flex-shrink: 0;
 }
@@ -841,45 +875,45 @@ body,
 }
 
 .cmd-btn.cant-afford {
-  opacity: 0.45;
+  opacity: 0.72;
 }
 
 .cmd-label {
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.15;
   white-space: nowrap;
 }
 
 .cmd-cost {
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--muted);
   white-space: nowrap;
 }
 
 .ctx-title {
   padding: 0 8px 0 6px;
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--text);
   white-space: nowrap;
 }
 
 .ctx-sub {
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--muted);
   font-weight: 500;
   white-space: nowrap;
 }
 
 .ctx-btn {
-  padding: 6px 10px;
+  padding: 7px 12px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: #f5efe5;
   color: var(--text);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -891,7 +925,13 @@ body,
 }
 
 .ctx-btn.cant-afford {
-  opacity: 0.45;
+  opacity: 0.75;
+}
+
+.c-badge.missing,
+.cost-missing {
+  color: #b93a2b;
+  font-weight: 700;
 }
 
 .ctx-btn-danger {
