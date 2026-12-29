@@ -385,7 +385,7 @@
       if (tw && tw[0] >= tw[1]) return false;
     }
     const near = gameState.buildings.some(
-      (b) => b.o === playerId && Math.hypot(b.tx + 0.5 - (tx + 0.5), b.ty + 0.5 - (ty + 0.5)) <= buildRadius
+      (b) => b.o === playerId && b.t !== "wall" && b.t !== "gate" && Math.hypot(b.tx + 0.5 - (tx + 0.5), b.ty + 0.5 - (ty + 0.5)) <= buildRadius
     );
     const nearOp = gameState.outpost && gameState.outpost.o === playerId &&
       Math.hypot(gameState.outpost.x - (tx + 0.5), gameState.outpost.y - (ty + 0.5)) <= 4.5;
@@ -963,9 +963,10 @@
     if (!gameState || marketPanel.classList.contains("collapsed")) return;
     const hasMkt = gameState.buildings.some((b) => b.o === playerId && b.ok && b.t === "market");
     const m = gameState.market;
+    const mh = gameState.market_heat || {};
     const r = gameState.resources[String(playerId)];
     const spread = getMyMarketSpread();
-    const key = `${hasMkt}:${JSON.stringify(m)}:${marketLot}:${spread}:${r.wood},${r.stone},${r.iron},${r.food},${r.gold}`;
+    const key = `${hasMkt}:${JSON.stringify(m)}:${JSON.stringify(mh)}:${marketLot}:${spread}:${r.wood},${r.stone},${r.iron},${r.food},${r.gold}`;
     if (key === lastMarketKey) return;
     lastMarketKey = key;
 
@@ -982,8 +983,10 @@
       .map((rk) => {
         const info = RES_LABELS[rk];
         const mid = m[rk] || 2;
+        const heat = mh[rk] || 0;
+        const glut = Math.max(0.55, Math.min(1.0, 1.0 - heat * 0.45));
         const buyPrice = Math.ceil(mid * (1 + spread) * marketLot);
-        const sellPrice = Math.max(1, Math.floor(mid * (1 - spread) * marketLot));
+        const sellPrice = Math.floor(mid * (1 - spread) * glut * marketLot);
         return `
           <div class="market-row">
             <span class="market-name"><span class="dot ${info.cls}"></span>${info.name}</span>
@@ -3396,7 +3399,7 @@
         ctx.setLineDash([5, 5]);
         ctx.lineWidth = 1.3;
         for (const b of gameState.buildings) {
-          if (b.o !== playerId) continue;
+          if (b.o !== playerId || b.t === "wall" || b.t === "gate") continue;
           const p = worldToScreen(b.tx + 0.5, b.ty + 0.5);
           ctx.beginPath();
           ctx.arc(p.x, p.y, buildRadius * tileSize, 0, Math.PI * 2);
